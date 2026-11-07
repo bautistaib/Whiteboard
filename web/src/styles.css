@@ -261,6 +261,21 @@ select {
   background: var(--overlay);
   font-size: 18px;
 }
+.clipboard-error {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  color: var(--danger);
+  background: var(--surface);
+  border: 1px solid currentColor;
+  border-radius: 6px;
+}
 
 /* ---- toolbar ---- */
 .toolbar {

@@ -7,6 +7,7 @@ import { smoothPressure, strokeWidths } from "../draw/ink";
 import { simplifyRdp } from "../draw/simplify";
 import { MAX_SPRAY_POINTS, sprayAlong } from "../draw/spray";
 import { gridFromConfig } from "../grid";
+import { createImageClipboard } from "../imageClipboard";
 import { useStore, type SceneObj, type Tool } from "../store";
 import { sendThrottled, wsClient } from "../ws";
 import AoELayer from "./AoELayer";
@@ -58,6 +59,21 @@ export default function Board() {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const [size, setSize] = useState({ width: 800, height: 600 });
+  const [clipboardError, setClipboardError] = useState("");
+
+  useEffect(() => {
+    const clipboard = createImageClipboard(() => ({
+      width: stageRef.current?.width() ?? 800,
+      height: stageRef.current?.height() ?? 600,
+    }), setClipboardError);
+    window.addEventListener("copy", clipboard.copy);
+    window.addEventListener("paste", clipboard.paste);
+    return () => {
+      clipboard.dispose();
+      window.removeEventListener("copy", clipboard.copy);
+      window.removeEventListener("paste", clipboard.paste);
+    };
+  }, []);
 
   const camera = useStore((s) => s.camera);
   const setCamera = useStore((s) => s.setCamera);
@@ -959,6 +975,12 @@ export default function Board() {
         </Layer>
       </Stage>
       {!snapshotReceived && <div className="board-loading">Cargando escena…</div>}
+      {clipboardError && (
+        <div className="clipboard-error" role="alert">
+          {clipboardError}
+          <button className="mini" aria-label="Cerrar aviso" onClick={() => setClipboardError("")}>✕</button>
+        </div>
+      )}
       {textEdit && textEditScreen && (
         <TextEditor
           key={textEdit.editId ?? "new"}

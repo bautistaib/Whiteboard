@@ -64,6 +64,7 @@ export default function LibraryPanel() {
         <button onClick={() => fileInput.current?.click()}>+ Token</button>
         {role === "dm" && <button onClick={() => mapInput.current?.click()}>+ Mapa</button>}
       </div>
+      <p className="muted small">Pegá imágenes en el lienzo con Ctrl+V. Seleccionalas y usá Ctrl+C para copiarlas.</p>
       <input
         ref={fileInput}
         type="file"
