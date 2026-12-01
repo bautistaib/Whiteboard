@@ -18,6 +18,7 @@ from .state import AppState, Role, state
 from .undo import undo_manager
 
 log = logging.getLogger("ws")
+DICE_COOKIE = "ttrpg_private_dice"
 
 
 @dataclass
@@ -27,8 +28,14 @@ class Connection:
     client_id: str
     name: str
     role: Role
+    visible: bool = True
     cursor: tuple[float, float] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    dice_cookie: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @property
+    def dice_owner(self) -> tuple[str, str, str]:
+        return self.client_id, self.role, self.dice_cookie
 
 
 class Room:
@@ -36,12 +43,17 @@ class Room:
         self.conns: list[Connection] = []
         self.seq = 0
         self.dice_rolls: deque[dict[str, Any]] = deque(maxlen=dice.HISTORY_LIMIT)
+        self.private_dice: dict[tuple[str, str, str], deque[dict[str, Any]]] = {}
         self.dice_lock = asyncio.Lock()
         self.dice_colors: dict[str, str] = {}
 
     def next_seq(self) -> int:
         self.seq += 1
         return self.seq
+
+    def visible_rolls(self, conn: Connection) -> list[dict[str, Any]]:
+        rolls = [*self.dice_rolls, *self.private_dice.get(conn.dice_owner, ())]
+        return sorted(rolls, key=lambda r: r["createdAt"])[-dice.HISTORY_LIMIT:]
 
     def dice_color(self, client_id: str) -> str:
         if client_id not in self.dice_colors:
@@ -83,12 +95,14 @@ async def broadcast(room: Room, msg: dict[str, Any]) -> None:
 def presence_list(room: Room) -> list[dict[str, Any]]:
     seen: dict[str, dict[str, Any]] = {}
     for c in room.conns:
-        seen[c.client_id] = {
+        user = seen.setdefault(c.client_id, {
             "clientId": c.client_id,
             "name": c.name,
             "role": c.role,
             "cursor": c.cursor,
-        }
+            "visibleTabs": 0,
+        })
+        user["visibleTabs"] += int(c.visible)
     return list(seen.values())
 
 
@@ -104,6 +118,15 @@ def _object_json(obj: db.SceneObject) -> dict[str, Any]:
 
 def _scene_summary(s: db.Scene) -> dict[str, Any]:
     return {"id": s.id, "name": s.name, "isActive": s.is_active}
+
+
+def _scene_details(scene: db.Scene) -> dict[str, Any]:
+    grid = json.loads(scene.grid_config_json)
+    links = grid.pop("sceneLinks", {})
+    return {
+        "id": scene.id, "name": scene.name, "grid": grid,
+        "backgroundAssetId": scene.background_asset_id, "links": links,
+    }
 
 
 def build_snapshot(conn: Connection) -> dict[str, Any]:
@@ -126,19 +149,14 @@ def build_snapshot(conn: Connection) -> dict[str, Any]:
         "serverTime": time.time(),
         "you": {"clientId": conn.client_id, "name": conn.name, "role": conn.role},
         "campaign": {"id": campaign.id, "name": campaign.name},
-        "scene": {
-            "id": scene.id,
-            "name": scene.name,
-            "grid": json.loads(scene.grid_config_json),
-            "backgroundAssetId": scene.background_asset_id,
-        },
+        "scene": _scene_details(scene),
         "scenes": [
             _scene_summary(s) for s in state.campaign_scenes(conn.campaign_id)
         ],
         "objects": [_object_json(o) for o in state.scene_objects(scene.id)],
         "users": presence_list(get_room(conn.campaign_id)),
         "diceRolls": [dice.roll_for_client(roll, conn.client_id)
-                      for roll in get_room(conn.campaign_id).dice_rolls],
+                      for roll in get_room(conn.campaign_id).visible_rolls(conn)],
         "library": {
             "assets": [
                 {
@@ -227,7 +245,7 @@ async def broadcast_tunnel_url(url: str | None) -> None:
                     pass
 
 
-async def handle_connection(ws: WebSocket, token: str, name: str, client_id: str) -> None:
+async def handle_connection(ws: WebSocket, token: str, name: str, client_id: str, visible: bool) -> None:
     resolved = state.resolve_token(token)
     if resolved is None:
         await ws.close(code=4401)
@@ -239,7 +257,9 @@ async def handle_connection(ws: WebSocket, token: str, name: str, client_id: str
         return
 
     await ws.accept()
-    conn = Connection(ws=ws, campaign_id=campaign_id, client_id=client_id, name=name, role=role)
+    conn = Connection(ws=ws, campaign_id=campaign_id, client_id=client_id, name=name, role=role, visible=visible)
+    if cookie := ws.cookies.get(DICE_COOKIE):
+        conn.dice_cookie = cookie
     room = get_room(campaign_id)
     room.conns.append(conn)
     try:
@@ -314,8 +334,16 @@ async def dispatch(
             },
         )
         return
+    if op_type == "presence.visibility":
+        visible = payload.get("visible") if isinstance(payload, dict) else None
+        if isinstance(visible, bool) and conn.visible != visible:
+            conn.visible = visible
+            await broadcast(room, {"type": "presence", "users": presence_list(room)})
+        return
     if op_type == "presence.rename":
-        conn.name = str(payload.get("name", ""))[:32] or "Anónimo"
+        for tab in room.conns:
+            if tab.client_id == conn.client_id:
+                tab.name = str(payload.get("name", ""))[:32] or "Anónimo"
         await broadcast(room, {"type": "presence", "users": presence_list(room)})
         return
     if op_type == "camera.sync":
@@ -411,7 +439,7 @@ async def _handle_dice_roll(
         if not isinstance(op_id, str) or not 1 <= len(op_id) <= 128:
             raise dice.DiceError("La tirada necesita un identificador válido.")
         # Reenviar el mismo pedido no genera una segunda tirada.
-        previous = next((r for r in room.dice_rolls
+        previous = next((r for r in room.visible_rolls(conn)
                          if r["opId"] == op_id and r["clientId"] == conn.client_id), None)
         if previous is not None:
             await send(conn, {"type": "dice.result", "roll": dice.roll_for_client(previous, conn.client_id)})
@@ -422,8 +450,8 @@ async def _handle_dice_roll(
         if not isinstance(label, str) or len(label) > 80:
             raise dice.DiceError("La etiqueta puede tener hasta 80 caracteres.")
         visibility = payload.get("visibility", "public")
-        if visibility not in ("public", "screen"):
-            raise dice.DiceError("Elegí una tirada pública o en modo pantalla.")
+        if visibility not in ("public", "screen", "private"):
+            raise dice.DiceError("Elegí una tirada pública, en pantalla o privada.")
         result = dice.roll_expression(payload.get("expression"))
     except dice.DiceError as exc:
         await send(conn, {"type": "dice.error", "opId": op_id, "reason": str(exc)})
@@ -439,9 +467,14 @@ async def _handle_dice_roll(
         "visibility": visibility,
         "createdAt": time.time(),
     }
-    room.dice_rolls.append(roll)
+    history = room.dice_rolls
+    if visibility == "private":
+        history = room.private_dice.setdefault(conn.dice_owner, deque(maxlen=dice.HISTORY_LIMIT))
+    history.append(roll)
     dead: list[Connection] = []
     for recipient in room.conns:
+        if visibility == "private" and recipient.dice_owner != conn.dice_owner:
+            continue
         try:
             await send(recipient, {"type": "dice.result", "roll": dice.roll_for_client(roll, recipient.client_id)})
         except Exception:  # noqa: BLE001
@@ -492,6 +525,8 @@ async def broadcast_scene_state(
         await broadcast(room, {"type": "scene.switched", "sceneId": payload["sceneId"]})
         return
 
+    if not scene.is_active:
+        return
     await broadcast(
         room,
         {
@@ -499,11 +534,6 @@ async def broadcast_scene_state(
             "scenes": [
                 _scene_summary(s) for s in state.campaign_scenes(conn.campaign_id)
             ],
-            "scene": {
-                "id": scene.id,
-                "name": scene.name,
-                "grid": json.loads(scene.grid_config_json),
-                "backgroundAssetId": scene.background_asset_id,
-            },
+            "scene": _scene_details(scene),
         },
     )

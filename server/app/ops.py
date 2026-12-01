@@ -37,8 +37,8 @@ MAX_PAYLOAD_BYTES = 256 * 1024
 # Límite de sub-ops por batch (spec cliente: 1–16).
 MAX_BATCH_OPS = 16
 
-SCENE_OPS = {"switch", "create", "rename", "setGrid", "setBackground", "delete"}
-EPHEMERAL_OPS = {"cursor.move", "ping", "camera.sync", "presence.rename"}
+SCENE_OPS = {"switch", "create", "rename", "setGrid", "setBackground", "setLink", "removeLink", "delete"}
+EPHEMERAL_OPS = {"cursor.move", "ping", "camera.sync", "presence.rename", "presence.visibility"}
 META_OPS = {"undo", "redo"}
 
 
@@ -192,8 +192,41 @@ def apply(
 def _apply_scene(
     state: AppState, scene: db.Scene, action: str, payload: dict[str, Any]
 ) -> None:
+    if action in ("setGrid", "setLink", "removeLink") and payload.get("sceneId", scene.id) != scene.id:
+        raise OpError("la escena de origen ya no está activa")
     if action == "setGrid":
-        scene.grid_config_json = json.dumps(payload.get("grid", {}))
+        # Compartimos la columna JSON, pero editar la grilla nunca reemplaza sus enlaces.
+        config = json.loads(scene.grid_config_json)
+        is_patch = "patch" in payload
+        grid = payload.get("patch" if is_patch else "grid", {})
+        if not isinstance(grid, dict):
+            raise OpError("configuración de grilla inválida")
+        next_grid = {**config, **grid} if is_patch else dict(grid)
+        if is_patch and isinstance(grid.get("backgroundTransform"), dict):
+            next_grid["backgroundTransform"] = {
+                **(config.get("backgroundTransform") or {}), **grid["backgroundTransform"],
+            }
+        next_grid.pop("sceneLinks", None)
+        if config.get("sceneLinks"):
+            next_grid["sceneLinks"] = config["sceneLinks"]
+        scene.grid_config_json = json.dumps(next_grid)
+        state.mark_dirty(scene)
+    elif action in ("setLink", "removeLink"):
+        target_id = payload.get("targetId")
+        target = state.scenes.get(target_id) if isinstance(target_id, str) else None
+        if target is None or target.campaign_id != scene.campaign_id or target.id == scene.id:
+            raise OpError("destino de marcador inválido")
+        config = json.loads(scene.grid_config_json)
+        links = config.setdefault("sceneLinks", {})
+        if action == "setLink":
+            x, y = payload.get("x"), payload.get("y")
+            if not all(isinstance(v, (float, int)) and not isinstance(v, bool)
+                       and -1e12 <= v <= 1e12 for v in (x, y)):
+                raise OpError("posición de marcador inválida")
+            links[target.id] = {"x": x, "y": y}
+        else:
+            links.pop(target.id, None)
+        scene.grid_config_json = json.dumps(config)
         state.mark_dirty(scene)
     elif action == "setBackground":
         scene.background_asset_id = payload.get("assetId")
@@ -234,6 +267,13 @@ def _apply_scene(
             raise OpError("no se puede borrar la escena activa")
         if len(state.campaign_scenes(scene.campaign_id)) <= 1:
             raise OpError("no se puede borrar la última escena")
+        for source in state.campaign_scenes(scene.campaign_id):
+            config = json.loads(source.grid_config_json)
+            links = config.get("sceneLinks", {})
+            if target.id in links:
+                del links[target.id]
+                source.grid_config_json = json.dumps(config)
+                state.mark_dirty(source)
         for obj in [o for o in state.objects.values() if o.scene_id == target.id]:
             state.mark_deleted(obj)
             del state.objects[obj.id]

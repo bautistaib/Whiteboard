@@ -69,6 +69,55 @@ def test_scene_create_rename_setgrid_setbackground(client, campaign):
         assert msg["scene"]["backgroundAssetId"] == "bg1"
 
 
+def test_map_links_and_transform_survive_updates_and_reconnect(client, campaign):
+    dm_url = f"/ws/{campaign['dm_token']}?name=DM&clientId=dm1"
+    with client.websocket_connect(dm_url) as dm:
+        origin = _drain_until(dm, "scene.snapshot")["scene"]["id"]
+        dm.send_json({"type": "scene.create", "payload": {"id": "cave", "name": "Cueva"}})
+        _drain_until(dm, "scene.update")
+        link = {"sceneId": origin, "targetId": "cave", "x": 12.5, "y": -4}
+        for invalid in ({"targetId": origin}, {"targetId": "ausente"}, {"x": True}, {"y": "norte"}):
+            dm.send_json({"type": "scene.setLink", "payload": {**link, **invalid}})
+            assert _drain_until(dm, "error")["reason"]
+        dm.send_json({"type": "scene.setLink", "payload": link})
+        first = _drain_until(dm, "scene.update")["scene"]
+        assert first["links"] == {"cave": {"x": 12.5, "y": -4}}
+        assert "sceneLinks" not in first["grid"]
+
+        # Un cliente anterior calibra enviando la grilla entera.
+        dm.send_json({"type": "scene.setGrid", "payload": {"grid": {
+            "cellSize": 42, "backgroundTransform": {"rotation": 30, "x": -3},
+        }}})
+        _drain_until(dm, "scene.update")
+        dm.send_json({"type": "scene.setGrid", "payload": {"sceneId": origin, "patch": {
+            "backgroundTransform": {"scale": 2.2, "opacity": 0},
+        }}})
+        first = _drain_until(dm, "scene.update")["scene"]
+        assert first["grid"]["backgroundTransform"] == {"x": -3, "rotation": 30, "scale": 2.2, "opacity": 0}
+        assert first["grid"]["cellSize"] == 42
+        assert first["links"]["cave"]["x"] == 12.5
+
+    with client.websocket_connect(dm_url) as dm:
+        assert _drain_until(dm, "scene.snapshot")["scene"] == first
+        with client.websocket_connect(f"/ws/{campaign['player_token']}?name=Ana&clientId=p1") as player:
+            assert _drain_until(player, "scene.snapshot")["scene"] == first
+            player.send_json({"type": "scene.removeLink", "payload": link})
+            assert "DM" in _drain_until(player, "error")["reason"]
+            dm.send_json({"type": "scene.switch", "payload": {"sceneId": "cave"}})
+            assert _drain_until(player, "scene.snapshot")["scene"]["id"] == "cave"
+            _drain_until(dm, "scene.snapshot")
+            dm.send_json({"type": "scene.setLink", "payload": link})
+            assert "origen" in _drain_until(dm, "error")["reason"]
+            dm.send_json({"type": "scene.switch", "payload": {"sceneId": origin}})
+            _drain_until(dm, "scene.snapshot")
+            dm.send_json({"type": "scene.removeLink", "payload": link})
+            assert _drain_until(dm, "scene.update")["scene"]["links"] == {}
+            dm.send_json({"type": "scene.setLink", "payload": {**link, "y": 120}})
+            assert _drain_until(dm, "scene.update")["scene"]["links"]["cave"]["y"] == 120
+            dm.send_json({"type": "scene.delete", "payload": {"sceneId": "cave"}})
+            assert _drain_until(dm, "scene.update")["scene"]["links"] == {}
+
+
 def test_scene_switch_sends_fresh_snapshot_to_all(client, campaign):
     with client.websocket_connect(
         f"/ws/{campaign['dm_token']}?name=DM&clientId=dm1"

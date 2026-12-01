@@ -1,4 +1,4 @@
-"""Presence: rename en vivo (presence.rename)."""
+"""Presencia en vivo, cambios de nombre y visibilidad por pestaña."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -50,3 +50,22 @@ def test_presence_rename_empty_falls_back_to_anonimo(client, campaign):
         msg = _drain_until(dm, "presence")
         names = {u["clientId"]: u["name"] for u in msg["users"]}
         assert names["dm1"] == "Anónimo"
+
+
+def test_visibility_counts_people_and_tabs_across_join_hide_and_close(client, campaign):
+    def counts(message):
+        return {u["clientId"]: u["visibleTabs"] for u in message["users"]}
+
+    with client.websocket_connect("/ws/dmtoken?clientId=dm") as dm:
+        assert counts(_drain_until(dm, "presence")) == {"dm": 1}
+        with client.websocket_connect("/ws/playertoken?clientId=p&visible=false") as hidden:
+            assert counts(hidden.receive_json()) == {"dm": 1, "p": 0}
+            assert counts(_drain_until(dm, "presence")) == {"dm": 1, "p": 0}
+            with client.websocket_connect("/ws/playertoken?clientId=p") as visible:
+                assert counts(_drain_until(dm, "presence")) == {"dm": 1, "p": 1}
+                hidden.send_json({"type": "presence.visibility", "payload": {"visible": True}})
+                assert counts(_drain_until(dm, "presence")) == {"dm": 1, "p": 2}
+                visible.send_json({"type": "presence.visibility", "payload": {"visible": False}})
+                assert counts(_drain_until(dm, "presence")) == {"dm": 1, "p": 1}
+            assert counts(_drain_until(dm, "presence")) == {"dm": 1, "p": 1}
+        assert counts(_drain_until(dm, "presence")) == {"dm": 1}

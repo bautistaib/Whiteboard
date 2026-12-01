@@ -10,7 +10,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -77,8 +77,9 @@ def create_app() -> FastAPI:
         token: str,
         name: str = Query(default="Anónimo"),
         clientId: str = Query(default=""),
+        visible: bool = Query(default=True),
     ) -> None:
-        await ws.handle_connection(ws_conn, token, name[:32] or "Anónimo", clientId or uuid.uuid4().hex)
+        await ws.handle_connection(ws_conn, token, name[:32] or "Anónimo", clientId or uuid.uuid4().hex, visible)
 
     # ---- REST: campañas y acceso -----------------------------------------
     @app.post("/api/campaigns")
@@ -208,12 +209,18 @@ def create_app() -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/session/{token}")
-    async def session_info(token: str):
+    async def session_info(token: str, request: Request, response: Response):
         resolved = state.resolve_token(token)
         if resolved is None:
             raise HTTPException(status_code=404, detail="link inválido")
         campaign_id, role = resolved
         campaign = state.campaigns[campaign_id]
+        if ws.DICE_COOKIE not in request.cookies:
+            response.set_cookie(
+                ws.DICE_COOKIE, secrets.token_urlsafe(32), httponly=True,
+                samesite="strict", secure=request.url.scheme == "https",
+            )
+        response.headers["Cache-Control"] = "no-store"
         return {"role": role, "campaignName": campaign.name}
 
     # ---- REST: uploads y biblioteca ---------------------------------------

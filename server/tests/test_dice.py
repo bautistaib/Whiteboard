@@ -153,6 +153,47 @@ def test_screen_roll_only_reveals_results_to_roller(client, tokens, monkeypatch,
         assert receive(observer, "scene.snapshot")["diceRolls"] == [hidden]
 
 
+@pytest.mark.parametrize("roller_role,observer_role", [("dm", "player"), ("player", "dm")])
+def test_private_roll_only_reaches_its_owner(client, tokens, monkeypatch, roller_role, observer_role):
+    fixed_rolls(monkeypatch, [15])
+    session = client.get(f"/api/session/{tokens[roller_role]}")
+    assert "HttpOnly" in session.headers["set-cookie"]
+    roller_url = f"/ws/{tokens[roller_role]}?clientId=roller"
+    with client.websocket_connect(f"/ws/{tokens[observer_role]}?clientId=observer") as observer:
+        receive(observer, "presence")
+        with client.websocket_connect(roller_url) as roller:
+            receive(roller, "presence")
+            receive(observer, "presence")
+            result = roll(roller, "d20", visibility="private", label="Secreto")
+            assert result["total"] == 15
+            assert roll(roller, visibility="public") == result
+            observer.send_json({"type": "heartbeat"})
+            assert observer.receive_json()["type"] == "heartbeat"
+            dm = roller if roller_role == "dm" else observer
+            dm.send_json({"type": "scene.create", "payload": {"id": "private-scene", "name": "Otra"}})
+            receive(dm, "scene.update")
+            dm.send_json({"type": "scene.switch", "payload": {"sceneId": "private-scene"}})
+            assert receive(roller, "scene.snapshot")["diceRolls"] == [result]
+            assert receive(observer, "scene.snapshot")["diceRolls"] == []
+    with client.websocket_connect(roller_url) as roller:
+        assert receive(roller, "scene.snapshot")["diceRolls"] == [result]
+    # El clientId viaja en la presencia pública: otra persona que lo copie no
+    # puede acceder a tiradas privadas ni siquiera con el mismo rol.
+    client.cookies.clear()
+    with client.websocket_connect(roller_url) as other:
+        assert receive(other, "scene.snapshot")["diceRolls"] == []
+
+
+def test_private_rolls_do_not_displace_public_history(client, tokens):
+    with client.websocket_connect(f"/ws/{tokens['player']}?clientId=p1") as roller:
+        receive(roller, "presence")
+        shared = roll(roller)
+        for i in range(dice.HISTORY_LIMIT):
+            roll(roller, op_id=f"private-{i}", visibility="private")
+        with client.websocket_connect(f"/ws/{tokens['player']}?clientId=p2") as other:
+            assert receive(other, "scene.snapshot")["diceRolls"] == [shared]
+
+
 def test_simultaneous_screen_rolls_are_filtered_per_recipient(client, tokens, monkeypatch):
     fixed_rolls(monkeypatch, [7, 12])
     with client.websocket_connect(f"/ws/{tokens['player']}?clientId=p1") as one:
@@ -199,7 +240,7 @@ def test_history_is_bounded_and_duplicate_request_does_not_reroll(client, tokens
 @pytest.mark.parametrize("payload", [
     {"expression": "101d6"}, {"expression": "d20", "label": "x" * 81},
     {"expression": "d20", "label": 5}, {"expression": {"total": 20}}, [1, 2],
-    *[{"expression": "d20", "visibility": value} for value in [None, True, 1, [], {}, "private"]],
+    *[{"expression": "d20", "visibility": value} for value in [None, True, 1, [], {}, "invalid"]],
 ])
 def test_bad_request_returns_visible_error_and_connection_survives(client, tokens, payload):
     with client.websocket_connect(f"/ws/{tokens['player']}?clientId=p1") as player:
