@@ -378,22 +378,23 @@ def create_app() -> FastAPI:
                 state.mark_deleted(character)
                 del state.characters[character.id]
 
-        changed_background = False
+        changed_scenes = []
         for scene in state.campaign_scenes(campaign_id):
             if scene.background_asset_id == asset_id:
                 scene.background_asset_id = None
                 state.mark_dirty(scene)
-                changed_background = changed_background or scene.is_active
+                changed_scenes.append(scene)
         state.mark_deleted(asset)
         del state.assets[asset_id]
         cleanup.add_task(_remove_asset_file, config.ASSETS_DIR / asset.filename)
         await state.flush()
         await ws.broadcast_library(campaign_id)
-        if changed_background:
-            active = state.active_scene(campaign_id)
-            room = ws.rooms.get(campaign_id)
-            if active and room:
-                await ws.broadcast_scene_update(room, active)
+        room = ws.rooms.get(campaign_id)
+        if room and changed_scenes:
+            async with room.board_lock:
+                for scene in changed_scenes:
+                    if state.scenes.get(scene.id) is scene:
+                        await ws.broadcast_scene_update(room, scene)
         return {"ok": True}
 
     # ---- assets en disco (inmutables: cache agresivo) ----------------------

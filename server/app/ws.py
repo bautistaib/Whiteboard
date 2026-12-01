@@ -32,6 +32,7 @@ class Connection:
     cursor: tuple[float, float] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     browser_cookie: str | None = None
+    scene_id: str = ""
     connection_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     @property
@@ -65,6 +66,8 @@ class Connection:
 class Room:
     def __init__(self) -> None:
         self.conns: list[Connection] = []
+        self.views: dict[str, str] = {}
+        self.board_lock = asyncio.Lock()
         self.seq = 0
         self.dice_rolls: deque[dict[str, Any]] = deque(maxlen=dice.HISTORY_LIMIT)
         self.private_dice: dict[tuple[str, str, str], deque[dict[str, Any]]] = {}
@@ -103,10 +106,12 @@ async def send(conn: Connection, msg: dict[str, Any]) -> None:
     await conn.ws.send_text(json.dumps(msg))
 
 
-async def broadcast(room: Room, msg: dict[str, Any]) -> None:
+async def broadcast(room: Room, msg: dict[str, Any], *, scene_id: str | None = None) -> None:
     dead: list[Connection] = []
-    text = json.dumps(msg)
-    for conn in room.conns:
+    text = json.dumps({**msg, "sceneId": scene_id} if scene_id is not None else msg)
+    for conn in list(room.conns):
+        if scene_id is not None and conn.scene_id != scene_id:
+            continue
         try:
             await conn.ws.send_text(text)
         except Exception:  # noqa: BLE001
@@ -116,16 +121,21 @@ async def broadcast(room: Room, msg: dict[str, Any]) -> None:
             room.conns.remove(conn)
 
 
-def presence_list(room: Room) -> list[dict[str, Any]]:
+def presence_list(room: Room, scene_id: str) -> list[dict[str, Any]]:
     seen: dict[str, dict[str, Any]] = {}
     for c in room.conns:
         user = seen.setdefault(c.client_id, {
             "clientId": c.client_id,
             "name": c.name,
             "role": c.role,
-            "cursor": c.cursor,
+            "sceneId": c.scene_id,
+            "cursor": None,
             "visibleTabs": 0,
         })
+        if c.scene_id == scene_id:
+            user["sceneId"] = c.scene_id
+            if c.cursor is not None:
+                user["cursor"] = c.cursor
         user["visibleTabs"] += int(c.visible)
     return list(seen.values())
 
@@ -161,8 +171,8 @@ async def send_to_active(room: Room, conn: Connection, message: dict[str, Any]) 
 
 
 async def broadcast_presence(room: Room) -> None:
-    message = {"type": "presence", "users": presence_list(room)}
     for conn in list(room.conns):
+        message: dict[str, Any] = {"type": "presence", "users": presence_list(room, conn.scene_id)}
         if conn.role == "dm":
             members = list(permission_members(conn.campaign_id, room).values())
             await send_to_active(room, conn, {**message, "permissionMembers": members})
@@ -196,7 +206,7 @@ def _scene_details(scene: db.Scene) -> dict[str, Any]:
 
 
 def build_snapshot(conn: Connection) -> dict[str, Any]:
-    scene = state.active_scene(conn.campaign_id)
+    scene = state.scenes.get(conn.scene_id)
     if scene is None:
         raise ops.OpError("la campaña no tiene escena activa")
     campaign = state.campaigns[conn.campaign_id]
@@ -212,6 +222,7 @@ def build_snapshot(conn: Connection) -> dict[str, Any]:
     ]
     return {
         "type": "scene.snapshot",
+        "sceneId": scene.id,
         "serverTime": time.time(),
         "you": {"clientId": conn.client_id, "name": conn.name, "role": conn.role,
                 "memberId": conn.member_id, "objectOwnerId": conn.object_owner_id},
@@ -222,7 +233,7 @@ def build_snapshot(conn: Connection) -> dict[str, Any]:
             _scene_summary(s) for s in state.campaign_scenes(conn.campaign_id)
         ],
         "objects": [_object_json(o, conn) for o in state.scene_objects(scene.id)],
-        "users": presence_list(get_room(conn.campaign_id)),
+        "users": presence_list(get_room(conn.campaign_id), scene.id),
         "diceRolls": [dice.roll_for_client(roll, conn.client_id)
                       for roll in get_room(conn.campaign_id).visible_rolls(conn)],
         "library": {
@@ -317,13 +328,19 @@ async def handle_connection(ws: WebSocket, token: str, name: str, client_id: str
         conn.browser_cookie = permissions.ensure_cookie(ws, response)
         await ws.accept(headers=[(b"set-cookie", response.headers["set-cookie"].encode("latin-1"))])
     room = get_room(campaign_id)
-    room.conns.append(conn)
     try:
-        conn.remember_name()
-        await send(conn, build_snapshot(conn))
-        if conn.can("invite"):
-            await send(conn, {"type": "tunnel.url", "url": _player_url(conn)})
-        await broadcast_presence(room)
+        async with room.board_lock:
+            default = state.active_scene(campaign_id)
+            if default is None:
+                await ws.close(code=4409)
+                return
+            conn.scene_id = room.views.get(conn.object_owner_id, default.id)
+            room.conns.append(conn)
+            conn.remember_name()
+            await send(conn, build_snapshot(conn))
+            if conn.can("invite"):
+                await send(conn, {"type": "tunnel.url", "url": _player_url(conn)})
+            await broadcast_presence(room)
 
         while True:
             raw = await ws.receive_text()
@@ -331,13 +348,8 @@ async def handle_connection(ws: WebSocket, token: str, name: str, client_id: str
                 msg = json.loads(raw)
             except json.JSONDecodeError:
                 continue
-            # Re-resolver la escena activa en cada mensaje: el DM pudo haber
-            # cambiado de escena desde que se abrió esta conexión (si no, las
-            # ops se validan/aplican contra la escena vieja).
-            current = state.active_scene(campaign_id)
-            if current is None:
-                continue
-            await dispatch(conn, room, current, msg)
+            if isinstance(msg, dict) and isinstance(msg.get("type"), str):
+                await dispatch(conn, room, msg)
     except Exception:  # noqa: BLE001 — desconexión o error de red
         pass
     finally:
@@ -350,7 +362,7 @@ async def handle_connection(ws: WebSocket, token: str, name: str, client_id: str
 
 
 async def dispatch(
-    conn: Connection, room: Room, scene: db.Scene, msg: dict[str, Any]
+    conn: Connection, room: Room, msg: dict[str, Any]
 ) -> None:
     op_type = msg.get("type", "")
     payload = msg.get("payload") or {}
@@ -368,6 +380,45 @@ async def dispatch(
     if op_type == "dice.roll":
         await handle_dice_roll(conn, room, payload, op_id)
         return
+    if op_type == "presence.visibility":
+        visible = payload.get("visible") if isinstance(payload, dict) else None
+        if isinstance(visible, bool) and conn.visible != visible:
+            conn.visible = visible
+            await broadcast_presence(room)
+        return
+    if op_type == "presence.rename":
+        for tab in room.conns:
+            if tab.object_owner_id == conn.object_owner_id and tab.client_id == conn.client_id:
+                tab.name = str(payload.get("name", ""))[:32] or "Anónimo"
+        conn.remember_name()
+        await broadcast_presence(room)
+        return
+
+    async with room.board_lock:
+        scene = state.scenes.get(conn.scene_id)
+        try:
+            if scene is None or ("sceneId" in msg and msg["sceneId"] != conn.scene_id):
+                raise ops.OpError("Ya cambiaste de escena. Repetí la acción en la vista actual.")
+            if not isinstance(payload, dict):
+                raise ops.OpError("El contenido de la operación debe ser un objeto.")
+            await dispatch_board(conn, room, scene, op_type, payload, op_id)
+        except ops.OpError as exc:
+            await send(conn, {"type": "error", "opId": op_id, "sceneId": conn.scene_id, "reason": str(exc)})
+
+
+async def dispatch_board(conn: Connection, room: Room, scene: db.Scene, op_type: str,
+                         payload: dict[str, Any], op_id: Any) -> None:
+    if op_type == "scene.view":
+        ops.check_payload_size(payload)
+        target = ops.scene_destination(state, scene, payload.get("sceneId"))
+        if target.is_active:
+            room.views.pop(conn.object_owner_id, None)
+        else:
+            room.views[conn.object_owner_id] = target.id
+        tabs = [tab for tab in room.conns if tab.object_owner_id == conn.object_owner_id]
+        await change_views(room, tabs, target.id, "view", conn, op_id)
+        await broadcast_presence(room)
+        return
     if op_type == "cursor.move":
         conn.cursor = (payload.get("x", 0), payload.get("y", 0))
         await broadcast(
@@ -378,6 +429,7 @@ async def dispatch(
                 "x": conn.cursor[0],
                 "y": conn.cursor[1],
             },
+            scene_id=scene.id,
         )
         return
     if op_type == "ping":
@@ -390,25 +442,12 @@ async def dispatch(
                 "x": payload.get("x", 0),
                 "y": payload.get("y", 0),
             },
+            scene_id=scene.id,
         )
-        return
-    if op_type == "presence.visibility":
-        visible = payload.get("visible") if isinstance(payload, dict) else None
-        if isinstance(visible, bool) and conn.visible != visible:
-            conn.visible = visible
-            await broadcast_presence(room)
-        return
-    if op_type == "presence.rename":
-        for tab in room.conns:
-            if tab.client_id == conn.client_id and tab.browser_cookie == conn.browser_cookie and tab.role == conn.role:
-                tab.name = str(payload.get("name", ""))[:32] or "Anónimo"
-        conn.remember_name()
-        await broadcast_presence(room)
         return
     if op_type == "camera.sync":
         if not conn.can("camera"):
-            await send(conn, {"type": "error", "opId": op_id, "reason": "Necesitás permiso del DM para transmitir la cámara."})
-            return
+            raise ops.OpError("Necesitás permiso del DM para transmitir la cámara.")
         await broadcast(
             room,
             {
@@ -417,6 +456,7 @@ async def dispatch(
                 "y": payload.get("y", 0),
                 "scale": payload.get("scale", 1),
             },
+            scene_id=scene.id,
         )
         return
 
@@ -426,26 +466,18 @@ async def dispatch(
         return
 
     # ---- ops normales -----------------------------------------------------
-    try:
-        ops.check_payload_size(payload)
-        if op_type == "batch":
-            # Valida+aplica las sub-ops en orden (atómico) y devuelve la
-            # inversa del batch, que fluye por el undo como una op más.
-            inverse = ops.apply_batch(state, conn.role, conn.object_owner_id, scene, payload, conn.can, conn.client_id)
-        else:
-            ops.validate(state, conn.role, conn.object_owner_id, scene, op_type, payload, conn.can, conn.client_id)
-            inverse = ops.compute_inverse(state, scene, op_type, payload)
-            ops.apply(state, scene, conn.object_owner_id, op_type, payload)
-    except ops.OpError as exc:
-        await send(conn, {"type": "error", "opId": op_id, "reason": str(exc)})
-        return
-
-    undo_manager.push_undo(conn.campaign_id, conn.object_owner_id, inverse)
+    ops.check_payload_size(payload)
+    if op_type == "batch":
+        inverse = ops.apply_batch(state, conn.role, conn.object_owner_id, scene, payload, conn.can, conn.client_id)
+    else:
+        ops.validate(state, conn.role, conn.object_owner_id, scene, op_type, payload, conn.can, conn.client_id)
+        inverse = ops.compute_inverse(state, scene, op_type, payload)
+        ops.apply(state, scene, conn.object_owner_id, op_type, payload)
+    undo_manager.push_undo(conn.campaign_id, conn.object_owner_id, inverse, scene.id)
 
     prefix = op_type.split(".", 1)[0]
     if prefix == "scene":
-        await state.flush()  # persistir cambio de escena/calibración de inmediato
-        await broadcast_scene_state(room, scene, op_type, payload)
+        await broadcast_scene_state(room, scene, op_type, payload, conn, op_id)
         return
 
     # Normalización del broadcast
@@ -481,6 +513,7 @@ async def dispatch(
                 "seq": room.next_seq(),
             },
         },
+        scene_id=scene.id,
     )
 
 
@@ -518,7 +551,9 @@ async def set_permission(conn: Connection, room: Room, payload: Any, op_id: Any)
             await send_to_active(room, tab, {"type": "tunnel.url", "url": _player_url(tab) if tab.can("invite") else None})
         if tab.role == "player" and not enabled and key in ("maps", "objects"):
             # Reconciliar previsualizaciones locales de grilla o arrastres en curso.
-            await send_to_active(room, tab, build_snapshot(tab))
+            async with room.board_lock:
+                if tab in room.conns:
+                    await send_to_active(room, tab, build_snapshot(tab))
 
 
 async def handle_dice_roll(
@@ -586,7 +621,8 @@ async def handle_undo_redo(
     conn: Connection, room: Room, scene: db.Scene, kind: str
 ) -> None:
     inverse = ops.undo_step(
-        state, scene, undo_manager, conn.campaign_id, conn.object_owner_id, kind, conn.can("objects"), conn.client_id
+        state, scene, undo_manager, conn.campaign_id, conn.object_owner_id, kind,
+        conn.can("objects"), conn.client_id, scene.id
     )
     if inverse is None:
         return
@@ -604,38 +640,65 @@ async def handle_undo_redo(
                 "seq": room.next_seq(),
             },
         },
+        scene_id=scene.id,
     )
 
 
-async def broadcast_scene_state(
-    room: Room,
-    scene: db.Scene,
-    op_type: str,
-    payload: dict[str, Any],
-) -> None:
-    if op_type == "scene.switch":
-        # Todos siguen a la nueva escena activa: snapshot fresco para cada uno.
-        for c in list(room.conns):
-            try:
-                await send(c, build_snapshot(c))
-            except Exception:  # noqa: BLE001
-                pass
-        await broadcast(room, {"type": "scene.switched", "sceneId": payload["sceneId"]})
+async def change_views(room: Room, tabs: list[Connection], scene_id: str, reason: str,
+                       sender: Connection, op_id: Any) -> None:
+    for tab in tabs:
+        tab.scene_id = scene_id
+        tab.cursor = None
+    if reason != "view":
+        await state.flush()
+    for tab in tabs:
+        snapshot = build_snapshot(tab)
+        snapshot["reason"] = reason
+        if tab is sender:
+            snapshot["opId"] = op_id
+        await send_to_active(room, tab, snapshot)
+
+
+async def broadcast_scene_state(room: Room, scene: db.Scene, op_type: str, payload: dict[str, Any],
+                                sender: Connection, op_id: Any) -> None:
+    if op_type in ("scene.switch", "scene.gather"):
+        room.views.clear()
+        await change_views(room, list(room.conns), payload["sceneId"], "gather", sender, op_id)
+        if op_type == "scene.switch":
+            await broadcast(room, {"type": "scene.switched", "sceneId": payload["sceneId"]})
+        await broadcast_presence(room)
         return
 
-    await broadcast_scene_update(room, scene)
+    if op_type == "scene.delete":
+        deleted = payload["sceneId"]
+        default = state.active_scene(scene.campaign_id)
+        assert default is not None  # _apply_scene protege la escena predeterminada.
+        affected = [c for c in room.conns if c.scene_id == deleted]
+        room.views = {owner: view for owner, view in room.views.items() if view != deleted}
+        undo_manager.clear_scene(scene.campaign_id, deleted)
+        await change_views(room, affected, default.id, "delete", sender, op_id)
+    else:
+        affected = []
+        await state.flush()
+
+    if op_type in ("scene.create", "scene.rename", "scene.delete"):
+        for tab in list(room.conns):
+            if tab not in affected:
+                await send_to_active(room, tab, scene_update(state.scenes[tab.scene_id]))
+        if affected:
+            await broadcast_presence(room)
+    else:
+        await broadcast_scene_update(room, scene)
+
+
+def scene_update(scene: db.Scene) -> dict[str, Any]:
+    return {
+        "type": "scene.update",
+        "sceneId": scene.id,
+        "scene": _scene_details(scene),
+        "scenes": [_scene_summary(s) for s in state.campaign_scenes(scene.campaign_id)],
+    }
 
 
 async def broadcast_scene_update(room: Room, scene: db.Scene) -> None:
-    if not scene.is_active:
-        return
-    await broadcast(
-        room,
-        {
-            "type": "scene.update",
-            "scenes": [
-                _scene_summary(s) for s in state.campaign_scenes(scene.campaign_id)
-            ],
-            "scene": _scene_details(scene),
-        },
-    )
+    await broadcast(room, scene_update(scene), scene_id=scene.id)

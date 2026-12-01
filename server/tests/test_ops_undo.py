@@ -6,9 +6,30 @@ import pytest
 
 from app import ops
 from app.state import state
+from app.undo import UndoManager
 
 DM = ("dm", "dm-client")
 PLAYER = ("player", "player-client")
+
+
+@pytest.mark.parametrize("kind", ["undo", "redo"])
+def test_personal_history_cap_is_shared_across_scenes(kind):
+    manager = UndoManager()
+    push = manager.push_undo if kind == "undo" else manager.push_redo
+    pop = manager.pop_undo if kind == "undo" else manager.pop_redo
+    scenes = ("cueva", "bosque", "torre")
+    sentinel = {"type": "token.remove", "payload": {"id": "original"}}
+    push("campaign", "other-player", sentinel, scenes[0])
+    push("other-campaign", "player", sentinel, scenes[0])
+    for i in range(77):
+        push("campaign", "player", {"type": "token.remove", "payload": {"id": str(i)}}, scenes[i % 3])
+    for scene in scenes:
+        actual = []
+        while entry := pop("campaign", "player", scene):
+            actual.append(entry["payload"]["id"])
+        assert actual == [str(i) for i in reversed(range(27, 77)) if scenes[i % 3] == scene]
+    assert pop("campaign", "other-player", scenes[0]) == sentinel
+    assert pop("other-campaign", "player", scenes[0]) == sentinel
 
 
 def add_token(scene, client_id="dm-client", obj_id="tok1", x=0, y=0):

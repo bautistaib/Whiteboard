@@ -39,7 +39,7 @@ MAX_PAYLOAD_BYTES = 256 * 1024
 MAX_BATCH_OPS = 16
 
 SCENE_PERMISSIONS = {
-    "switch": "navigate",
+    "switch": "navigate", "gather": "navigate",
     "create": "scenes", "rename": "scenes", "delete": "scenes",
     "setGrid": "maps", "setBackground": "maps", "setLink": "maps", "removeLink": "maps",
 }
@@ -278,9 +278,7 @@ def _apply_scene(
         scene.background_asset_id = asset_id
         state.mark_dirty(scene)
     elif action == "rename":
-        target = state.scenes.get(payload.get("sceneId", scene.id))
-        if target is None or target.campaign_id != scene.campaign_id:
-            raise OpError("escena inexistente o de otra campaña")
+        target = scene_destination(state, scene, payload.get("sceneId", scene.id))
         target.name = payload["name"]
         state.mark_dirty(target)
     elif action == "create":
@@ -295,20 +293,18 @@ def _apply_scene(
         )
         state.scenes[new_scene.id] = new_scene
         state.mark_dirty(new_scene)
-    elif action == "switch":
-        target = state.scenes.get(payload["sceneId"])
-        if target is None:
-            raise OpError("escena inexistente")
-        if target.campaign_id != scene.campaign_id:
-            raise OpError("escena de otra campaña")
-        scene.is_active = False
-        state.mark_dirty(scene)
+    elif action in ("switch", "gather"):
+        target = scene_destination(state, scene, payload.get("sceneId"))
+        if action == "gather" and target.id != scene.id:
+            raise OpError("solo podés reunir a todos en la escena que estás viendo")
+        previous = state.active_scene(scene.campaign_id)
+        if previous is not None and previous.id != target.id:
+            previous.is_active = False
+            state.mark_dirty(previous)
         target.is_active = True
         state.mark_dirty(target)
     elif action == "delete":
-        target = state.scenes.get(payload["sceneId"])
-        if target is None or target.campaign_id != scene.campaign_id:
-            raise OpError("escena inexistente o de otra campaña")
+        target = scene_destination(state, scene, payload.get("sceneId"))
         if target.is_active:
             raise OpError("no se puede borrar la escena activa")
         if len(state.campaign_scenes(scene.campaign_id)) <= 1:
@@ -327,6 +323,13 @@ def _apply_scene(
         del state.scenes[target.id]
     else:
         raise OpError(f"op de escena desconocida: {action}")
+
+
+def scene_destination(state: AppState, origin: db.Scene, target_id: object) -> db.Scene:
+    target = state.scenes.get(target_id) if isinstance(target_id, str) else None
+    if target is None or target.campaign_id != origin.campaign_id:
+        raise OpError("escena inexistente o de otra campaña")
+    return target
 
 
 def _next_z(state: AppState, scene_id: str) -> int:
@@ -541,6 +544,7 @@ def undo_step(
     kind: str,  # "undo" | "redo"
     manage_objects: bool = True,
     legacy_id: str | None = None,
+    scene_scope: str | None = None,
 ) -> dict[str, Any] | None:
     """Un paso de undo/redo: devuelve la inversa aplicada (para broadcast).
 
@@ -553,9 +557,9 @@ def undo_step(
     while guard < 50:
         guard += 1
         if kind == "undo":
-            inverse = undo_mgr.pop_undo(campaign_id, client_id)
+            inverse = undo_mgr.pop_undo(campaign_id, client_id, scene_scope)
         else:
-            inverse = undo_mgr.pop_redo(campaign_id, client_id)
+            inverse = undo_mgr.pop_redo(campaign_id, client_id, scene_scope)
         if inverse is None:
             return None
 
@@ -577,8 +581,8 @@ def undo_step(
 
         if re_inverse is not None:
             if kind == "undo":
-                undo_mgr.push_redo(campaign_id, client_id, re_inverse)
+                undo_mgr.push_redo(campaign_id, client_id, re_inverse, scene_scope)
             else:
-                undo_mgr.push_undo_from_redo(campaign_id, client_id, re_inverse)
+                undo_mgr.push_undo_from_redo(campaign_id, client_id, re_inverse, scene_scope)
         return inverse
     return None
