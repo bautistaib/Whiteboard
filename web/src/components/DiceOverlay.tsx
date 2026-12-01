@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { diceColor } from "../dice";
+import { playDiceSound } from "../diceSound";
 import { ANIMATION_DURATION_MS, ROLL_DURATION_MS, visualDice, type DiceAnimation } from "../dice3d/animation";
 import type { DiceScene } from "../dice3d/scene";
 import { useStore } from "../store";
@@ -31,6 +32,7 @@ function AnimatedRoll({ animation }: { animation: DiceAnimation }) {
     const element = host.current;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     let disposed = false, failed = false, frame = 0;
+    let played = false;
     let scene: DiceScene | undefined;
     const fail = () => {
       if (disposed) return;
@@ -49,6 +51,10 @@ function AnimatedRoll({ animation }: { animation: DiceAnimation }) {
         return;
       }
       const settled = reduced.matches || failed || elapsed >= ROLL_DURATION_MS;
+      if (!played && elapsed >= 0 && elapsed < ROLL_DURATION_MS) {
+        played = true;
+        playDiceSound();
+      }
       setPhase(settled ? "settled" : elapsed < 0 ? "waiting" : "rolling");
       if (!failed) {
         try { scene?.render(reduced.matches ? ROLL_DURATION_MS : Math.max(0, elapsed)); }
@@ -71,7 +77,7 @@ function AnimatedRoll({ animation }: { animation: DiceAnimation }) {
         <div className="dice-tray-heading">
           <span className="dice-tray-icon" aria-hidden="true">●</span>
           <div><strong>{roll.author}</strong><span>{roll.label || roll.expression}</span></div>
-          <span className="dice-tray-state">{phase === "settled" ? (roll.visibility === "screen" ? "Pantalla" : "Resultado") : "Rodando dados…"}</span>
+          <span className="dice-tray-state">{phase === "settled" ? (roll.visibility === "screen" ? "Pantalla" : roll.visibility === "private" ? "Privada" : "Resultado") : "Rodando dados…"}</span>
         </div>
         <div className="dice-stage" ref={host} />
         {fallback && <div className="dice-3d-fallback">La vista 3D no está disponible en este navegador.</div>}

@@ -12,7 +12,7 @@ export default function DicePanel() {
   const connected = useStore((s) => s.connected);
   const pending = useStore((s) => s.dicePendingId);
   const error = useStore((s) => s.diceError);
-  const [expression, setExpression] = useState("1d20");
+  const [expression, setExpression] = useState("");
   const [label, setLabel] = useState("");
   const [visibility, setVisibility] = useState<DiceVisibility>("public");
   const input = useRef<HTMLInputElement>(null);
@@ -23,7 +23,6 @@ export default function DicePanel() {
 
   if (!open) return null;
   const disabled = !connected || !!pending;
-  const latest = rolls[rolls.length - 1];
 
   const quickRoll = (formula: string) => {
     setExpression(formula);
@@ -55,12 +54,10 @@ export default function DicePanel() {
         Visibilidad
         <select id="dice-visibility" value={visibility} onChange={(event) => setVisibility(event.target.value as DiceVisibility)}>
           <option value="public">Pública</option>
-          <option value="screen">Pantalla (solo vos)</option>
+          <option value="screen">Pantalla · resultado oculto</option>
+          <option value="private">Privada · solo vos</option>
         </select>
       </label>
-      <p className="muted small dice-intro">{visibility === "screen"
-        ? "Solo vos ves las caras y el total. El resto ve la animación con caras ocultas y ?? como total."
-        : "Toda la mesa ve las caras y el total."}</p>
       <div className="dice-quick" aria-label="Dados rápidos">
         {QUICK_DICE.map((sides) => (
           <button key={sides} disabled={disabled} title={`Tirar 1d${sides}`} onClick={() => quickRoll(`1d${sides}`)}>
@@ -69,7 +66,7 @@ export default function DicePanel() {
         ))}
       </div>
       <form className="dice-form" onSubmit={submit}>
-        <label htmlFor="dice-expression">Fórmula</label>
+        <label htmlFor="dice-expression" title="kh conserva los dados mayores y kl los menores.">Fórmula</label>
         <div className="dice-form-row">
           <input
             ref={input}
@@ -79,7 +76,7 @@ export default function DicePanel() {
             required
             autoComplete="off"
             spellCheck={false}
-            aria-describedby="dice-help"
+            placeholder="Ej.: 1d20+5, 2d6+1d4-2, 4d6kh3"
             aria-invalid={!!error}
             onChange={(event) => {
               setExpression(event.target.value);
@@ -92,7 +89,6 @@ export default function DicePanel() {
         </div>
         <label htmlFor="dice-label">Etiqueta <span className="muted">(opcional)</span></label>
         <input id="dice-label" value={label} maxLength={80} placeholder="Ataque, daño, percepción…" onChange={(e) => setLabel(e.target.value)} />
-        <p id="dice-help" className="muted small">Ej.: 1d20+5 · 2d6+1d4-2 · 4d6kh3. kh conserva los mayores y kl los menores.</p>
       </form>
       <div className="dice-advantage">
         <button disabled={disabled} title="Tirar 2d20 y conservar el mayor" onClick={() => quickRoll("2d20kh1")}>Ventaja (d20)</button>
@@ -100,15 +96,14 @@ export default function DicePanel() {
       </div>
       {error && <div className="error small" role="alert">{error}</div>}
       {!connected && <div className="muted small">Reconectando… Podrás tirar cuando vuelva la conexión.</div>}
-      <div className="dice-latest" role="status" aria-live="polite" aria-atomic="true">
-        {latest ? <><span>{latest.author}: {latest.expression}</span><strong>{latest.total ?? "??"}</strong></> : <span>Listo para la primera tirada.</span>}
-      </div>
-      <h3>Historial de la mesa <span className="muted">({rolls.length}/50)</span></h3>
-      <p className="muted small dice-history-hint">Se conserva entre escenas y al reconectar; se vacía al reiniciar el servidor.</p>
-      <ol className="dice-history" aria-label="Historial de tiradas">
+      <h3 className="dice-history-title">Historial <span className="muted">({rolls.length}/50)</span>
+        <span className="dice-history-info" tabIndex={0} aria-label="Acerca del historial" aria-describedby="dice-history-tip">
+          ⓘ<span role="tooltip" id="dice-history-tip">Se conserva entre escenas y al reconectar, hasta que se reinicie el servidor.</span>
+        </span>
+      </h3>
+      {rolls.length > 0 ? <ol className="dice-history" aria-label="Historial de tiradas" aria-live="polite" aria-relevant="additions">
         {[...rolls].reverse().map((roll) => <RollEntry key={roll.id} roll={roll} onRepeat={() => quickRoll(roll.expression)} disabled={disabled} />)}
-      </ol>
-      {!rolls.length && <p className="muted small">Todavía no hay tiradas. Elegí un dado o escribí una fórmula.</p>}
+      </ol> : <p className="muted small">Todavía no hay tiradas. Elegí un dado o escribí una fórmula.</p>}
     </section>
   );
 }
@@ -120,28 +115,31 @@ function RollEntry({ roll, onRepeat, disabled }: { roll: DiceRoll; onRepeat: () 
         <span className="dice-owner-color" style={{ backgroundColor: diceColor(roll) }} aria-hidden="true" />
         <strong>{roll.author}</strong>
         {roll.visibility === "screen" && <span className="muted small">Pantalla</span>}
+        {roll.visibility === "private" && <span className="muted small">Privada</span>}
         <time dateTime={new Date(roll.createdAt * 1000).toISOString()}>
           {new Date(roll.createdAt * 1000).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })}
         </time>
       </div>
       {roll.label && <div className="dice-label">{roll.label}</div>}
-      <div className="dice-entry-result"><code>{roll.expression}</code><strong>{roll.total ?? "??"}</strong></div>
-      {roll.hidden ? <p className="muted small">Resultado detrás de la pantalla.</p> : <div className="dice-breakdown" aria-label="Desglose de la tirada">
-        {roll.terms.map((term, i) => (
-          <span className="dice-term" key={i}>
-            {(i > 0 || term.sign < 0) && <span>{term.sign < 0 ? "−" : "+"}</span>}
-            {term.kind === "constant" ? term.value : <>
-              <span className="muted">{term.notation}:</span>
-              {term.rolls.map((value, index) => (
-                <span key={index} className={`die-value ${term.kept[index] ? "" : "discarded"}`} title={term.kept[index] ? "Conservado" : "Descartado"}>
-                  {term.kept[index] ? value : <s>{value}</s>}
-                </span>
-              ))}
-            </>}
-          </span>
-        ))}
-      </div>}
-      <button className="mini dice-repeat" disabled={disabled} title={`Volver a tirar ${roll.expression}`} onClick={onRepeat}>Repetir fórmula</button>
+      <div className="dice-entry-result"><code>{roll.expression}</code><strong aria-label={`Total: ${roll.total ?? "oculto"}`}>{roll.total ?? "??"}</strong></div>
+      <div className="dice-entry-footer">
+        {roll.hidden ? <p className="muted small">Resultado detrás de la pantalla.</p> : <div className="dice-breakdown" aria-label="Desglose de la tirada">
+          {roll.terms.map((term, i) => (
+            <span className="dice-term" key={i}>
+              {(i > 0 || term.sign < 0) && <span>{term.sign < 0 ? "−" : "+"}</span>}
+              {term.kind === "constant" ? term.value : <>
+                <span className="muted">{term.notation}:</span>
+                {term.rolls.map((value, index) => (
+                  <span key={index} className={`die-value ${term.kept[index] ? "" : "discarded"}`} title={term.kept[index] ? "Conservado" : "Descartado"}>
+                    {term.kept[index] ? value : <s>{value}</s>}
+                  </span>
+                ))}
+              </>}
+            </span>
+          ))}
+        </div>}
+        <button className="mini dice-repeat" disabled={disabled} aria-label={`Repetir fórmula ${roll.expression}`} title="Repetir fórmula" onClick={onRepeat}>↻</button>
+      </div>
     </li>
   );
 }

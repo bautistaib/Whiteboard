@@ -151,6 +151,7 @@ export interface UserInfo {
   clientId: string;
   name: string;
   role: Role;
+  visibleTabs: number;
 }
 
 export interface PingInfo {
@@ -214,6 +215,8 @@ interface BoardState {
   sceneName: string;
   grid: GridConfig;
   backgroundAssetId: string | null;
+  sceneLinks: Record<string, { x: number; y: number }>;
+  placingLinkTo: string | null;
   scenes: SceneSummary[];
   objects: Record<string, SceneObj>;
   users: UserInfo[];
@@ -331,6 +334,8 @@ export const useStore = create<BoardState>((set, get) => ({
   sceneName: "",
   grid: defaultGridConfig(),
   backgroundAssetId: null,
+  sceneLinks: {},
+  placingLinkTo: null,
   scenes: [],
   objects: {},
   users: [],
@@ -387,6 +392,8 @@ export const useStore = create<BoardState>((set, get) => ({
       sceneName: msg.scene.name,
       grid: normalizeGridConfig(msg.scene.grid),
       backgroundAssetId: msg.scene.backgroundAssetId ?? null,
+      sceneLinks: msg.scene.links ?? {},
+      placingLinkTo: null,
       scenes: msg.scenes,
       objects,
       users: msg.users,
@@ -498,6 +505,9 @@ export const useStore = create<BoardState>((set, get) => ({
       sceneName: msg.scene.name,
       grid: normalizeGridConfig(msg.scene.grid),
       backgroundAssetId: msg.scene.backgroundAssetId ?? null,
+      sceneLinks: msg.scene.links ?? {},
+      placingLinkTo: msg.scenes.some((s: SceneSummary) => s.id === st.placingLinkTo)
+        ? st.placingLinkTo : null,
       // la escena a la que apunta Alt+Izq pudo haberse borrado
       previousSceneId: msg.scenes.some((s: SceneSummary) => s.id === st.previousSceneId)
         ? st.previousSceneId
@@ -509,7 +519,7 @@ export const useStore = create<BoardState>((set, get) => ({
 
   setCamera: (cam) => set({ camera: cam }),
   setFollowDm: (v) => set({ followDm: v }),
-  setTool: (t) => set({ tool: t, selection: [], contextMenu: null, measure: null, toolOptionsOpen: true }),
+  setTool: (t) => set({ tool: t, selection: [], contextMenu: null, measure: null, toolOptionsOpen: true, placingLinkTo: null }),
   setDrawColor: (c) => {
     lsSet("ttrpg:drawColor", c);
     set({ drawColor: c });

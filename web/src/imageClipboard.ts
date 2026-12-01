@@ -19,7 +19,7 @@ function imageSize(url: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => reject(new Error("No se pudo cargar la imagen pegada."));
+    img.onerror = () => reject(new Error("No se pudo cargar la imagen."));
     img.src = url;
   });
 }
@@ -42,7 +42,7 @@ export function createImageClipboard(
     return active && st.connected && st.snapshotReceived && !st.textEdit;
   };
   const fail = (err: unknown) => {
-    if (active) reportError(err instanceof Error ? err.message : "No se pudo pegar la imagen.");
+    if (active) reportError(err instanceof Error ? err.message : "No se pudo agregar la imagen.");
   };
 
   const copy = (e: ClipboardEvent) => {
@@ -76,6 +76,42 @@ export function createImageClipboard(
     st.setSelection(ops.map((op) => op.payload.id));
     st.setContextMenu(null);
   };
+
+  // El punto de destino usa píxeles de la vista, tanto para soltar como para pegar.
+  const importFiles = async (files: File[], point?: { x: number; y: number }) => {
+    if (!ready() || !files.length) return;
+    const { token, camera } = useStore.getState();
+    const view = viewport();
+    const center = {
+      x: ((point?.x ?? view.width / 2) - camera.x) / camera.scale,
+      y: ((point?.y ?? view.height / 2) - camera.y) / camera.scale,
+    };
+    const started = generation;
+    const current = () => ready() && generation === started;
+    try {
+      if (files.length > MAX_IMAGES) throw new Error("Podés agregar hasta 16 imágenes a la vez.");
+      if (files.some((file) => file.size > MAX_BYTES)) throw new Error("La imagen supera el límite de 10 MB.");
+      reportError("");
+      const images: ClipboardImage[] = [];
+      for (const file of files) {
+        if (!current()) return;
+        const up = await uploadImage(token, file, { kind: "fill", name: file.name, filename: file.name });
+        if (!current()) return;
+        const url = `/assets/${up.filename}`;
+        // Medir el WebP recomprimido por el servidor (máx. 4096 px).
+        const { width, height } = await imageSize(url);
+        if (!current()) return;
+        const fit = Math.min(1, view.width * 0.6 / camera.scale / width, view.height * 0.6 / camera.scale / height);
+        const w = width * fit, h = height * fit;
+        const offset = images.length * 24 / camera.scale;
+        images.push({ type: "image", data: { url, x: center.x - w / 2 + offset, y: center.y - h / 2 + offset, w, h } });
+      }
+      addImages(images);
+    } catch (err) { if (current()) fail(err); }
+  };
+
+  const drop = (transfer: DataTransfer, point: { x: number; y: number }) =>
+    importFiles(Array.from(transfer.files).filter((file) => file.type.startsWith("image/")), point);
 
   const paste = async (e: ClipboardEvent) => {
     if (!ready() || isEditing(e.target) || !e.clipboardData) return;
@@ -123,29 +159,8 @@ export function createImageClipboard(
       .map((item) => item.getAsFile()).filter((file): file is File => file !== null);
     if (!files.length) return;
     e.preventDefault();
-    const started = generation;
-    const current = () => ready() && generation === started;
-    try {
-      if (files.length > MAX_IMAGES) throw new Error("Podés pegar hasta 16 imágenes a la vez.");
-      if (files.some((file) => file.size > MAX_BYTES)) throw new Error("La imagen supera el límite de 10 MB.");
-      reportError("");
-      const images: ClipboardImage[] = [];
-      for (const file of files) {
-        if (!current()) return;
-        const up = await uploadImage(st.token, file, { kind: "fill", name: file.name, filename: file.name });
-        if (!current()) return;
-        const url = `/assets/${up.filename}`;
-        // Medir el WebP recomprimido por el servidor (máx. 4096 px).
-        const { width, height } = await imageSize(url);
-        if (!current()) return;
-        const fit = Math.min(1, view.width * 0.6 / camera.scale / width, view.height * 0.6 / camera.scale / height);
-        const w = width * fit, h = height * fit;
-        const offset = images.length * 24 / camera.scale;
-        images.push({ type: "image", data: { url, x: center.x - w / 2 + offset, y: center.y - h / 2 + offset, w, h } });
-      }
-      addImages(images);
-    } catch (err) { if (current()) fail(err); }
+    await importFiles(files);
   };
 
-  return { copy, paste, dispose: () => { active = false; unsubscribe(); } };
+  return { copy, paste, drop, dispose: () => { active = false; unsubscribe(); } };
 }

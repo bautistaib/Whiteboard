@@ -1,5 +1,6 @@
 import { useStore } from "../store";
 import { wsClient } from "../ws";
+import { openScene } from "./SceneLinks";
 
 /** Pestañas de escenas: el DM cambia/crea/renombra; todos siguen la activa. */
 export default function SceneTabs() {
@@ -17,12 +18,7 @@ export default function SceneTabs() {
         <button
           key={s.id}
           className={`scene-tab ${s.isActive ? "active" : ""}`}
-          onClick={() => {
-            if (!s.isActive) {
-              useStore.getState().setPreviousSceneId(useStore.getState().sceneId);
-              wsClient.send("scene.switch", { sceneId: s.id });
-            }
-          }}
+          onClick={() => openScene(s.id)}
           onDoubleClick={() => {
             const name = window.prompt("Nombre de la escena:", s.name);
             if (name?.trim()) wsClient.send("scene.rename", { sceneId: s.id, name: name.trim() });

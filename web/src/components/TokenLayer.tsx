@@ -40,7 +40,6 @@ function Token({
   const canModify = useCanModify(obj);
   const setSelection = useStore((s) => s.setSelection);
   const toggleSelected = useStore((s) => s.toggleSelected);
-  const setContextMenu = useStore((s) => s.setContextMenu);
   const updateObjectLocal = useStore((s) => s.updateObjectLocal);
   const assets = useStore((s) => s.library.assets);
 
@@ -118,6 +117,8 @@ function Token({
 
   return (
     <Group
+      id={obj.id}
+      name="scene-object"
       x={d.x ?? 0}
       y={d.y ?? 0}
       rotation={d.rotation ?? 0}
@@ -128,11 +129,6 @@ function Token({
       onDragStart={onDragStart}
       onDragMove={onDragMove}
       onDragEnd={onDragEnd}
-      onContextMenu={(e) => {
-        e.evt.preventDefault();
-        e.cancelBubble = true;
-        if (canModify) setContextMenu({ objId: obj.id, x: e.evt.clientX, y: e.evt.clientY });
-      }}
       ref={(node) => registerNode(obj.id, node)}
     >
       {img ? (

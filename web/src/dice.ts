@@ -14,7 +14,7 @@ export type DiceTerm = {
   subtotal: number;
 };
 
-export type DiceVisibility = "public" | "screen";
+export type DiceVisibility = "public" | "screen" | "private";
 
 interface DiceRollInfo {
   id: string;

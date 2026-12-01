@@ -20,7 +20,9 @@ Whiteboard colaborativo en tiempo real para sesiones de TTRPG por Discord, self-
 ### 2. Canvas colaborativo en tiempo real
 - Sincronización por WebSocket: mover un token o dibujar se ve en <200 ms en los demás clientes.
 - Pan y zoom independientes por cliente (cada uno mira donde quiere).
+- Se puede mover la cámara con el botón derecho incluso al iniciar el arrastre encima de un objeto o área. Un clic derecho sin arrastre abre el menú del objeto editable.
 - Cursores de los demás visibles con nombre (útil para "miren acá").
+- La barra muestra quién entró a la mesa y cuántos participantes tienen el tablero visible. La lista distingue las pestañas en segundo plano y cuenta las visibles, incluso si una persona abre varias.
 
 ### 3. Grilla y combate
 - Tipo de grilla por escena: **cuadrada o hexagonal** (hex en ambas orientaciones: flat-top y pointy-top).
@@ -38,10 +40,12 @@ Whiteboard colaborativo en tiempo real para sesiones de TTRPG por Discord, self-
 
 ### 5. Fondos / mapas
 - Subir imagen como fondo de escena (solo DM).
+- El DM ajusta la escala y opacidad del mapa por escena. Puede colocar marcadores vinculados a otras escenas de la campaña y abrir el destino para toda la mesa desde el mapa o la lista de marcadores.
 - **Calibración de grilla:** el DM ajusta offset y tamaño de celda hasta que la grilla coincida con el mapa (sliders + preview en vivo).
 - El fondo queda en su propia capa, no seleccionable por jugadores.
 
 ### 6. Dibujo
+- El tablero permite pegar capturas e imágenes, copiar imágenes y tokens seleccionados y soltar archivos de imagen en un punto del lienzo.
 - Lápiz a mano alzada (color, grosor, opacidad, trazo punteado), resaltador, formas (rectángulo, círculo, línea, flecha, con relleno opcional), texto.
 - **Modo avanzado** (opt-in por usuario): estabilizador de trazo, ancho por presión (stylus) o velocidad (mouse), spray, balde de pintura (rasteriza el relleno como objeto `image` en la capa de dibujos), modos de mezcla (multiplicar/pantalla), simetría espejo/cuádruple, cuentagotas (Alt+click), restricciones con Shift.
 - Borrador (tamaño propio) y selección/eliminación de objetos propios (el DM borra cualquiera). El borrado parcial es una sola operación de undo (op `batch`).
@@ -70,11 +74,12 @@ Whiteboard colaborativo en tiempo real para sesiones de TTRPG por Discord, self-
 
 - DM y jugadores pueden hacer tiradas públicas desde un panel integrado al whiteboard, con dados rápidos d4/d6/d8/d10/d12/d20/d100 y fórmulas de sumas/restas de dados y modificadores (`1d20+5`, `2d6+1d4-2`).
 - `khN` / `klN` conserva los N dados mayores/menores; accesos rápidos de ventaja/desventaja (`2d20kh1` / `2d20kl1`). No aplica reglas de ningún sistema.
-- El servidor valida la fórmula y genera todos los resultados aleatorios; transmite a toda la campaña autor, etiqueta opcional y fórmula normalizada. En tiradas públicas incluye total y desglose con dados descartados. El cliente nunca calcula resultados ni encola tiradas sin conexión.
+- El servidor valida la fórmula y genera todos los resultados aleatorios; transmite autor, etiqueta opcional y fórmula normalizada a los destinatarios de cada tirada. En tiradas públicas incluye total y desglose con dados descartados. El cliente nunca calcula resultados ni encola tiradas sin conexión.
 - **Modo pantalla:** disponible para DM y jugadores, solo quien tira ve las caras, el total y el desglose. Los demás (incluido el DM si no tiró) ven la misma animación con caras sin números y `??` como total, también en el historial. El servidor filtra valores, subtotales y descartados por `clientId` antes de enviar resultados o snapshots; reconectar y cambiar de escena conserva esa visibilidad. La fórmula y etiqueta siguen siendo públicas. La selección aplica a dados rápidos, fórmulas, ventaja/desventaja y repeticiones.
-- Toda la mesa ve tiradas 3D efímeras, aunque el panel esté cerrado. Movimientos reproducibles a partir del ID de tirada y tiempo del servidor; las caras finales siempre corresponden a los valores recibidos. d4/d6/d8/d10/d12/d20 con geometría propia; d100 como decenas + unidades (00 y 0 = 100); dados especiales como fichas 3D rotuladas. Los descartados quedan grises. Respetar movimiento reducido; si no hay render 3D, mostrar el resultado textual. Los snapshots no vuelven a animar el historial.
+- **Modo privado.** DM y jugadores pueden tirar solo para sí. La animación, el sonido, la etiqueta, la fórmula y el historial privado llegan exclusivamente a quien tiró. Cada navegador controla su sonido desde la barra superior y recuerda el volumen y el silencio.
+- Toda la mesa ve las tiradas compartidas en 3D, aunque el panel esté cerrado. Movimientos reproducibles a partir del ID de tirada y tiempo del servidor; las caras finales siempre corresponden a los valores recibidos. d4/d6/d8/d10/d12/d20 con geometría propia; d100 como decenas + unidades (00 y 0 = 100); dados especiales como fichas 3D rotuladas. Los descartados quedan grises. Respetar movimiento reducido; si no hay render 3D, mostrar el resultado textual. Los snapshots no vuelven a animar el historial.
 - **Tiradas simultáneas:** cada tirada tiene su bandeja con nombre, resultado y color del jugador; los dados usan ese mismo color. El servidor asigna un color por `clientId` dentro de la campaña y lo conserva en memoria al renombrar o reconectar. Cada animación dura ~4 s y empieza sin esperar a las otras; agregar una tirada no reinicia las existentes y cada una desaparece a su tiempo. Hasta 8 vistas concurrentes; una ráfaga conserva las 8 más recientes y todo resultado sigue disponible en el historial, identificado por nombre y color.
-- Historial acotado a las últimas 50 tiradas **por campaña, solo en memoria**, compartido entre escenas y reenviado en snapshots al conectar/reconectar. Se pierde al reiniciar el servidor. No crea tablas ni objetos de escena y no participa del undo/redo.
+- Historial acotado a las últimas 50 tiradas visibles de cada participante **por campaña, solo en memoria**, compartido entre escenas y reenviado en snapshots al conectar/reconectar. Se pierde al reiniciar el servidor. No crea tablas ni objetos de escena y no participa del undo/redo.
 - Límites: 200 caracteres, 20 términos, 100 dados en total, 2–1000 caras por dado y modificadores de hasta 100000 por término; etiquetas de hasta 80 caracteres. La fórmula debe incluir al menos un dado.
 
 ## Fuera del MVP (backlog v2)

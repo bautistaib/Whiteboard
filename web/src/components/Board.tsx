@@ -12,7 +12,8 @@ import { useStore, type SceneObj, type Tool } from "../store";
 import { sendThrottled, wsClient } from "../ws";
 import AoELayer from "./AoELayer";
 import BackgroundLayer from "./BackgroundLayer";
-import DrawLayer from "./DrawLayer";
+import { SceneLinkPlacement } from "./SceneLinks";
+import DrawLayer, { canModifyObject } from "./DrawLayer";
 import { markEraseDragged } from "./eraseFlag";
 import GridLayer from "./GridLayer";
 import OverlayLayer, { type Preview } from "./OverlayLayer";
@@ -60,15 +61,18 @@ export default function Board() {
   const stageRef = useRef<Konva.Stage>(null);
   const [size, setSize] = useState({ width: 800, height: 600 });
   const [clipboardError, setClipboardError] = useState("");
+  const clipboardRef = useRef<ReturnType<typeof createImageClipboard> | null>(null);
 
   useEffect(() => {
     const clipboard = createImageClipboard(() => ({
       width: stageRef.current?.width() ?? 800,
       height: stageRef.current?.height() ?? 600,
     }), setClipboardError);
+    clipboardRef.current = clipboard;
     window.addEventListener("copy", clipboard.copy);
     window.addEventListener("paste", clipboard.paste);
     return () => {
+      clipboardRef.current = null;
       clipboard.dispose();
       window.removeEventListener("copy", clipboard.copy);
       window.removeEventListener("paste", clipboard.paste);
@@ -104,8 +108,10 @@ export default function Board() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [selRect, setSelRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const longPressTimer = useRef<number | null>(null);
-  // pan con click derecho (drag sobre canvas vacío)
-  const rightPan = useRef<{ sx: number; sy: number; camX: number; camY: number } | null>(null);
+  const rightPan = useRef<{
+    sx: number; sy: number; camX: number; camY: number; target: Konva.Node; moved: boolean;
+  } | null>(null);
+  const handledRightPress = useRef(false);
   // trazo del borrador parcial (puntos en coords de mundo)
   const eraseStroke = useRef<Point[] | null>(null);
   // medición solo mientras el botón está apretado
@@ -312,8 +318,18 @@ export default function Board() {
     wsClient.send("batch", { ops });
   };
 
+  const openObjectMenu = (target: Konva.Node, x: number, y: number) => {
+    const id = target.findAncestor(".scene-object", true)?.id();
+    const st = useStore.getState();
+    const obj = id && st.objects[id];
+    if (obj && canModifyObject(obj, st.role, st.clientId, st.grid.playersMoveAny)) {
+      setContextMenu({ objId: obj.id, x, y });
+    }
+  };
+
   const onPointerDown = (e: Konva.KonvaEventObject<PointerEvent>) => {
     setContextMenu(null);
+    handledRightPress.current = false;
     if (e.evt.button === 0) setToolOptionsOpen(false); // cerrar panel de opciones al dibujar
     const pos = worldPos();
 
@@ -324,13 +340,15 @@ export default function Board() {
       return;
     }
 
-    // click derecho sobre canvas vacío → arrastrar para mover la cámara
+    // El arrastre derecho mueve la cámara incluso encima de un objeto.
     // (bloqueado mientras se edita texto: el editor quedaría desalineado)
     if (e.evt.button === 2) {
-      if (isEmptyTarget(e) && !useStore.getState().textEdit) {
+      if (!useStore.getState().textEdit) {
         const p = stageRef.current!.getPointerPosition();
         if (p) {
-          rightPan.current = { sx: p.x, sy: p.y, camX: camera.x, camY: camera.y };
+          e.evt.preventDefault();
+          handledRightPress.current = true;
+          rightPan.current = { sx: p.x, sy: p.y, camX: camera.x, camY: camera.y, target: e.target, moved: false };
         }
       }
       return;
@@ -396,13 +414,16 @@ export default function Board() {
 
   const onPointerMove = (e: Konva.KonvaEventObject<PointerEvent>) => {
     // pan con click derecho
-    if (rightPan.current) {
+    const pan = rightPan.current;
+    if (pan) {
       const p = stageRef.current!.getPointerPosition();
       if (p) {
+        if (!pan.moved && Math.hypot(p.x - pan.sx, p.y - pan.sy) < 4) return;
+        pan.moved = true;
         applyCamera(
           {
-            x: rightPan.current.camX + (p.x - rightPan.current.sx),
-            y: rightPan.current.camY + (p.y - rightPan.current.sy),
+            x: pan.camX + (p.x - pan.sx),
+            y: pan.camY + (p.y - pan.sy),
             scale: useStore.getState().camera.scale,
           },
           true,
@@ -491,6 +512,9 @@ export default function Board() {
   const onPointerUp = (e: Konva.KonvaEventObject<PointerEvent>) => {
     measureDragging.current = false;
     if (rightPan.current) {
+      if (!rightPan.current.moved && e.evt.type === "pointerup" && e.evt.button === 2) {
+        openObjectMenu(rightPan.current.target, e.evt.clientX, e.evt.clientY);
+      }
       rightPan.current = null;
       return;
     }
@@ -887,11 +911,16 @@ export default function Board() {
     }
   };
 
-  // ---- drop desde la biblioteca ----------------------------------------------------
+  // ---- drop de archivos de imagen o personajes de la biblioteca ----------------
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     const raw = e.dataTransfer.getData("application/x-ttrpg-character");
-    if (!raw) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const stagePoint = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    if (!raw) {
+      void clipboardRef.current?.drop(e.dataTransfer, stagePoint);
+      return;
+    }
     try {
       const { characterId, variantId } = JSON.parse(raw);
       const st = useStore.getState();
@@ -899,8 +928,6 @@ export default function Board() {
       const character = st.library.characters.find((c) => c.id === characterId);
       if (!variant || !character) return;
       const stage = stageRef.current!;
-      const rect = containerRef.current!.getBoundingClientRect();
-      const stagePoint = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       let world = {
         x: (stagePoint.x - stage.x()) / stage.scaleX(),
         y: (stagePoint.y - stage.y()) / stage.scaleY(),
@@ -958,10 +985,18 @@ export default function Board() {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerLeave={onPointerUp}
+        onPointerCancel={() => { rightPan.current = null; }}
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMoveOrEnd}
         onTouchEnd={onTouchMoveOrEnd}
-        onContextMenu={(e) => e.evt.preventDefault()}
+        onContextMenu={(e) => {
+          e.evt.preventDefault();
+          // Según la plataforma, contextmenu llega al presionar o al soltar.
+          // El clic derecho de mouse ya se resuelve en pointerup.
+          if (e.evt.button !== 2 || !handledRightPress.current) {
+            openObjectMenu(e.target, e.evt.clientX, e.evt.clientY);
+          }
+        }}
       >
         <BackgroundLayer />
         <GridLayer width={size.width} height={size.height} />
@@ -974,6 +1009,7 @@ export default function Board() {
           <SelectionTransformer />
         </Layer>
       </Stage>
+      <SceneLinkPlacement />
       {!snapshotReceived && <div className="board-loading">Cargando escena…</div>}
       {clipboardError && (
         <div className="clipboard-error" role="alert">

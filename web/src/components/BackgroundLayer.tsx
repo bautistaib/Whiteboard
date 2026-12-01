@@ -1,10 +1,11 @@
 import type Konva from "konva";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Image as KImage, Layer, Transformer } from "react-konva";
 import { defaultBackgroundTransform } from "../grid";
 import { useStore } from "../store";
 import { wsClient } from "../ws";
 import { useAssetImage } from "./useImage";
+import { SceneLinkPins } from "./SceneLinks";
 
 /**
  * Capa de fondo: imagen del mapa. Por defecto no seleccionable (locked);
@@ -15,13 +16,13 @@ export default function BackgroundLayer() {
   const backgroundAssetId = useStore((s) => s.backgroundAssetId);
   const assets = useStore((s) => s.library.assets);
   const unlocked = useStore((s) => s.backgroundUnlocked);
+  const sceneId = useStore((s) => s.sceneId);
   const grid = useStore((s) => s.grid);
   const asset = assets.find((a) => a.id === backgroundAssetId);
   const img = useAssetImage(asset?.filename);
 
   const imageRef = useRef<Konva.Image>(null);
   const trRef = useRef<Konva.Transformer>(null);
-  const [editing, setEditing] = useState(false);
 
   const tf = grid.backgroundTransform ?? defaultBackgroundTransform();
 
@@ -29,13 +30,8 @@ export default function BackgroundLayer() {
     if (unlocked && imageRef.current && trRef.current) {
       trRef.current.nodes([imageRef.current]);
       trRef.current.getLayer()?.batchDraw();
-      setEditing(true);
-    } else {
-      setEditing(false);
     }
-  }, [unlocked]);
-
-  if (!img) return <Layer listening={false} />;
+  }, [unlocked, img]);
 
   const commitTransform = () => {
     const node = imageRef.current;
@@ -47,15 +43,12 @@ export default function BackgroundLayer() {
       rotation: node.rotation(),
     };
     // reset visual: aplicamos el transform via props (grid), no via node escalado
-    useStore.setState({
-      grid: { ...grid, backgroundTransform: next },
-    });
-    wsClient.send("scene.setGrid", { grid: { ...grid, backgroundTransform: next } });
+    wsClient.send("scene.setGrid", { sceneId, patch: { backgroundTransform: next } });
   };
 
   return (
-    <Layer listening={unlocked}>
-      <KImage
+    <Layer>
+      {img && <KImage
         ref={imageRef}
         name="background"
         image={img}
@@ -64,21 +57,22 @@ export default function BackgroundLayer() {
         scaleX={tf.scale}
         scaleY={tf.scale}
         rotation={tf.rotation}
+        opacity={tf.opacity}
+        listening={unlocked}
         draggable={unlocked}
         onTransformEnd={commitTransform}
         onDragEnd={commitTransform}
-      />
-      {editing && (
+      />}
+      {unlocked && img && (
         <Transformer
           ref={trRef}
           rotateEnabled={true}
+          flipEnabled={false}
           enabledAnchors={[
             "top-left",
             "top-right",
             "bottom-left",
             "bottom-right",
-            "middle-left",
-            "middle-right",
           ]}
           boundBoxFunc={(_old, neo) => {
             // evitar scale 0 o negativo
@@ -87,6 +81,7 @@ export default function BackgroundLayer() {
           }}
         />
       )}
+      <SceneLinkPins transform={backgroundAssetId ? tf : defaultBackgroundTransform()} />
     </Layer>
   );
 }

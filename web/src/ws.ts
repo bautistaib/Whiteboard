@@ -13,7 +13,6 @@ class WSClient {
   private queue: string[] = [];
   private reconnectDelay = 500;
   private closedByUser = false;
-  private heartbeatTimer: number | null = null;
 
   connect(token: string, name: string, clientId: string) {
     this.token = token;
@@ -29,17 +28,26 @@ class WSClient {
 
   private open(name: string, clientId: string) {
     const proto = location.protocol === "https:" ? "wss" : "ws";
+    const visible = document.visibilityState === "visible";
     const url = `${proto}://${location.host}/ws/${this.token}?name=${encodeURIComponent(
       name,
-    )}&clientId=${encodeURIComponent(clientId)}`;
+    )}&clientId=${encodeURIComponent(clientId)}&visible=${visible}`;
     const ws = new WebSocket(url);
     this.ws = ws;
-    const store = useStore.getState();
+    let heartbeatTimer: number | undefined;
+    const reportVisibility = () => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "presence.visibility", payload: { visible: document.visibilityState === "visible" } }));
+      }
+    };
 
     ws.onopen = () => {
+      if (this.ws !== ws || this.closedByUser) return;
+      document.addEventListener("visibilitychange", reportVisibility);
+      if (visible !== (document.visibilityState === "visible")) reportVisibility();
       this.reconnectDelay = 500;
       ws.send(JSON.stringify({ type: "heartbeat", sentAt: Date.now() }));
-      this.heartbeatTimer = window.setInterval(() => {
+      heartbeatTimer = window.setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "heartbeat", sentAt: Date.now() }));
         }
@@ -47,6 +55,7 @@ class WSClient {
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws || this.closedByUser) return;
       let msg: any;
       try {
         msg = JSON.parse(ev.data);
@@ -120,13 +129,12 @@ class WSClient {
     };
 
     ws.onclose = (ev) => {
-      if (this.heartbeatTimer !== null) {
-        clearInterval(this.heartbeatTimer);
-        this.heartbeatTimer = null;
-      }
+      clearInterval(heartbeatTimer);
+      document.removeEventListener("visibilitychange", reportVisibility);
+      if (this.ws !== ws) return;
       const pendingRoll = useStore.getState().dicePendingId;
       useStore.setState({
-        connected: false, snapshotReceived: false, dicePendingId: null, diceAnimations: [],
+        connected: false, snapshotReceived: false, users: [], cursors: {}, dicePendingId: null, diceAnimations: [],
         ...(pendingRoll ? { diceError: "Se cortó la conexión. Revisá el historial al reconectar para ver si llegó tu tirada." } : {}),
       });
       // cierres fatales: el server rechazó el link o la campaña dejó de
@@ -143,6 +151,7 @@ class WSClient {
       }
       if (!this.closedByUser) {
         setTimeout(() => {
+          if (this.closedByUser || this.ws !== ws) return;
           // reconectar: el snapshot nuevo pisa el estado optimista
           const st = useStore.getState();
           this.open(st.name, st.clientId);

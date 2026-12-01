@@ -147,6 +147,26 @@ test("pega una captura por el upload existente, ajustada al zoom y centro de la 
   } finally { clipboard.dispose(); restoreImage(); }
 });
 
+test("soltar archivos centra las imágenes bajo el puntero y agrupa el arrastre en un solo undo", async () => {
+  const { clipboard, messages } = setup();
+  const restoreImage = mockImageLoad();
+  mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ filename: "asset.webp" })));
+  try {
+    const textFile = new Blob(["hola"], { type: "text/plain" });
+    const transfer = { files: [imageFile(), textFile, imageFile()] } as unknown as DataTransfer;
+    await clipboard.drop(transfer, { x: 160, y: 250 });
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].type, "batch");
+    const images = messages[0].payload.ops;
+    assert.equal(images.length, 2);
+    const [first, second] = images.map((op: { payload: { data: SceneObj["data"] } }) => op.payload.data);
+    assert.equal(first.x + first.w / 2, 30);
+    assert.equal(first.y + first.h / 2, 150);
+    assert.equal(second.x - first.x, 12);
+    assert.equal(second.y - first.y, 12);
+  } finally { clipboard.dispose(); restoreImage(); }
+});
+
 test("un upload pendiente se cancela al cambiar escena, desconectar o desmontar", async () => {
   for (const invalidate of [
     (_dispose: () => void) => { useStore.setState({ sceneId: "scene2" }); useStore.setState({ sceneId: "scene1" }); },

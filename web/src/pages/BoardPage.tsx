@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Board from "../components/Board";
 import DicePanel from "../components/DicePanel";
+import DiceSoundControl from "../components/DiceSoundControl";
 import DiceOverlay from "../components/DiceOverlay";
 import LibraryPanel from "../components/LibraryPanel";
 import SceneTabs from "../components/SceneTabs";
@@ -29,6 +30,8 @@ export default function BoardPage() {
   const tunnelBannerOpen = useStore((s) => s.tunnelBannerOpen);
   const setTunnelBannerOpen = useStore((s) => s.setTunnelBannerOpen);
   const users = useStore((s) => s.users);
+  const watching = users.filter((u) => u.visibleTabs > 0).length;
+  const visibleTabs = users.reduce((sum, u) => sum + u.visibleTabs, 0);
   const fatalReason = useStore((s) => s.fatalReason);
   const diceOpen = useStore((s) => s.diceOpen);
   const diceUnread = useStore((s) => s.diceUnread);
@@ -104,19 +107,26 @@ export default function BoardPage() {
           <button
             className="mini"
             title="Quiénes están conectados"
+            aria-expanded={rosterOpen}
+            aria-controls="roster-panel"
+            disabled={!connected}
             onClick={() => setRosterOpen((v) => !v)}
           >
-            👥 {users.length}
+            👥 {connected ? `${users.length} en línea · ${watching} mirando` : "Sin conexión"}
           </button>
-          {rosterOpen && (
+          {connected && rosterOpen && (
             <>
               <div className="context-overlay" onClick={() => setRosterOpen(false)} />
-              <div className="roster-panel">
+              <div className="roster-panel" id="roster-panel">
+                <div className="roster-summary">
+                  {visibleTabs} {visibleTabs === 1 ? "pestaña visible" : "pestañas visibles"}
+                </div>
                 {users.map((u) => (
                   <div key={u.clientId} className="roster-item">
                     <span>{u.name}</span>
                     {u.role === "dm" && <span className="badge-dm">DM</span>}
                     {u.clientId === clientId && <span className="muted">(vos)</span>}
+                    <span className="roster-status">{u.visibleTabs > 0 ? "Mirando" : "En segundo plano"}</span>
                   </div>
                 ))}
               </div>
@@ -137,6 +147,7 @@ export default function BoardPage() {
         >
           🎲 Dados{diceUnread > 0 && <span className="dice-unread" aria-label={`${diceUnread} ${diceUnread === 1 ? "tirada nueva" : "tiradas nuevas"}`}>{diceUnread}</span>}
         </button>
+        <DiceSoundControl />
         <ThemeToggle />
         <span className={`conn ${connected ? "ok" : "off"}`}>
           {connected ? "conectado" : "reconectando…"}

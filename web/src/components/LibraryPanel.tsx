@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { addVariant, deleteAsset, uploadImage } from "../api";
 import { useStore } from "../store";
 import { wsClient } from "../ws";
+import { SceneLinkList } from "./SceneLinks";
 
 /** Biblioteca de assets de la campaña: personajes (expandibles) y mapas. */
 export default function LibraryPanel() {
@@ -101,6 +102,7 @@ export default function LibraryPanel() {
       {error && <div className="error small">{error}</div>}
 
       <div className="library-list">
+        {role === "dm" && <SceneLinkList />}
         {characters.map((c) => {
           const mainVariant = c.variants[0];
           const mainAsset = library.assets.find((a) => a.id === mainVariant?.assetId);

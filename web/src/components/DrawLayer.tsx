@@ -222,7 +222,6 @@ export function useObjectHandlers(
   const selection = useStore((s) => s.selection);
   const setSelection = useStore((s) => s.setSelection);
   const toggleSelected = useStore((s) => s.toggleSelected);
-  const setContextMenu = useStore((s) => s.setContextMenu);
   const updateObjectLocal = useStore((s) => s.updateObjectLocal);
 
   const draggable = movable && tool === "select" && canModify;
@@ -242,13 +241,6 @@ export function useObjectHandlers(
     if (tool !== "select") return;
     if (e.evt.shiftKey) toggleSelected(obj.id);
     else if (!selection.includes(obj.id)) setSelection([obj.id]);
-  };
-
-  const onContextMenu = (e: Konva.KonvaEventObject<PointerEvent>) => {
-    e.evt.preventDefault();
-    e.cancelBubble = true;
-    if (!canModify) return;
-    setContextMenu({ objId: obj.id, x: e.evt.clientX, y: e.evt.clientY });
   };
 
   /** Snapshot de las posiciones del grupo (selección multi, no-tokens modificables). */
@@ -315,7 +307,7 @@ export function useObjectHandlers(
     }
   };
 
-  return { draggable, onClick, onContextMenu, onDragStart, onDragMove, onDragEnd };
+  return { id: obj.id, name: "scene-object", draggable, onClick, onDragStart, onDragMove, onDragEnd };
 }
 
 function DrawObject({

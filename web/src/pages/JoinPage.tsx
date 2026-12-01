@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { sessionInfo } from "../api";
+import { activateDiceSound } from "../diceSound";
 import BoardPage from "./BoardPage";
 import { useStore } from "../store";
 
@@ -50,6 +51,7 @@ export default function JoinPage() {
             e.preventDefault();
             const trimmed = name.trim();
             if (!trimmed) return;
+            activateDiceSound();
             localStorage.setItem("ttrpg:name", trimmed);
             // recordar el token de DM: la home lo usa para listar/crear campañas
             if (info.role === "dm") localStorage.setItem("ttrpg:dmToken", token);

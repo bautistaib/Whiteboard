@@ -5,6 +5,7 @@ export interface BackgroundTransform {
   y: number;
   scale: number;
   rotation: number;
+  opacity: number;
 }
 
 export interface GridConfig {
@@ -28,6 +29,7 @@ export const defaultBackgroundTransform = (): BackgroundTransform => ({
   y: 0,
   scale: 1,
   rotation: 0,
+  opacity: 1,
 });
 
 export const defaultGridConfig = (): GridConfig => ({
@@ -69,8 +71,6 @@ export function normalizeGridConfig(data: Partial<GridConfig> | null | undefined
   const base = defaultGridConfig();
   const merged = { ...base, ...(data ?? {}) } as GridConfig;
   // asegurar transform válido
-  if (!merged.backgroundTransform) {
-    merged.backgroundTransform = defaultBackgroundTransform();
-  }
+  merged.backgroundTransform = { ...defaultBackgroundTransform(), ...merged.backgroundTransform };
   return merged;
 }

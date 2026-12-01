@@ -2,29 +2,45 @@ import { useEffect, useRef, useState } from "react";
 import { saveSettings } from "../api";
 import { useStore } from "../store";
 import { wsClient } from "../ws";
-import type { GridConfig } from "../grid";
+import { defaultBackgroundTransform, type BackgroundTransform, type GridConfig } from "../grid";
+
+type GridPatch = Omit<Partial<GridConfig>, "backgroundTransform"> & { backgroundTransform?: Partial<BackgroundTransform> };
 
 /** Panel de grilla y calibración (solo DM): sliders con preview en vivo. */
 export default function CalibrationPanel({ onClose }: { onClose: () => void }) {
   const grid = useStore((s) => s.grid);
-  const token = useStore((s) => s.token);
+  const sceneId = useStore((s) => s.sceneId);
+  const hasMap = useStore((s) => !!s.backgroundAssetId);
   const backgroundUnlocked = useStore((s) => s.backgroundUnlocked);
   const setBackgroundUnlocked = useStore((s) => s.setBackgroundUnlocked);
   const timer = useRef<number | null>(null);
+  const pending = useRef<GridPatch>({});
   const [saved, setSaved] = useState(false);
+  const transform = grid.backgroundTransform ?? defaultBackgroundTransform();
 
-  // debounce: preview local inmediato (vía scene.update del server) + envío
-  const send = (patch: Partial<GridConfig>) => {
-    const next = { ...grid, ...patch };
-    useStore.setState({ grid: next });
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      wsClient.send("scene.setGrid", { grid: next });
-    }, 250);
+  const flush = () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+    if (Object.keys(pending.current).length) {
+      wsClient.send("scene.setGrid", { sceneId, patch: pending.current });
+      pending.current = {};
+    }
   };
-  useEffect(() => () => {
-    if (timer.current) window.clearTimeout(timer.current);
-  }, []);
+  const send = (patch: GridPatch) => {
+    const current = useStore.getState().grid;
+    const backgroundTransform = patch.backgroundTransform
+      ? { ...defaultBackgroundTransform(), ...current.backgroundTransform, ...patch.backgroundTransform }
+      : current.backgroundTransform;
+    useStore.setState({ grid: { ...current, ...patch, backgroundTransform } });
+    const previous = pending.current;
+    pending.current = { ...previous, ...patch };
+    if (patch.backgroundTransform) {
+      pending.current.backgroundTransform = { ...previous.backgroundTransform, ...patch.backgroundTransform };
+    }
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(flush, 250);
+  };
+  useEffect(() => flush, [sceneId]);
 
   return (
     <div className="calibration-panel">
@@ -118,6 +134,21 @@ export default function CalibrationPanel({ onClose }: { onClose: () => void }) {
         />
       </label>
       <div className="panel-sep" />
+      {hasMap && (
+        <>
+          <label>
+            Escala del mapa · {Math.round(transform.scale * 100)} %
+            <input type="range" min={5} max={Math.max(400, Math.round(transform.scale * 100))}
+              value={Math.round(transform.scale * 100)}
+              onChange={(e) => send({ backgroundTransform: { scale: Number(e.target.value) / 100 } })} />
+          </label>
+          <label>
+            Opacidad del mapa · {Math.round(transform.opacity * 100)} %
+            <input type="range" min={0} max={100} value={Math.round(transform.opacity * 100)}
+              onChange={(e) => send({ backgroundTransform: { opacity: Number(e.target.value) / 100 } })} />
+          </label>
+        </>
+      )}
       <label>
         <input
           type="checkbox"
