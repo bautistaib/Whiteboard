@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
@@ -10,11 +11,11 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import config, db, uploads, ws
+from . import config, db, permissions, uploads, ws
 from .grid import GridConfig
 from .state import state
 from .tunnel import tunnel_manager
@@ -25,6 +26,20 @@ log = logging.getLogger("main")
 WEB_DIST = Path(__file__).resolve().parent.parent / "web_dist"
 
 
+async def _remove_asset_file(path: Path) -> None:
+    # Una descarga en curso puede mantener abierto el WebP en Windows.
+    for delay in (0.05, 0.2, 0.5, 1.0, 2.0):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            await asyncio.sleep(delay)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        log.exception("No se pudo retirar el archivo de biblioteca %s", path.name)
+
+
 class CreateCampaign(BaseModel):
     name: str = "Mi campaña"
     # token de DM de una campaña existente (prueba de que ya sos DM del server)
@@ -32,7 +47,7 @@ class CreateCampaign(BaseModel):
 
 
 def _is_dm_token(token: str) -> bool:
-    resolved = state.resolve_token(token) if token else None
+    resolved = state.resolve_token(token) if isinstance(token, str) and token else None
     return resolved is not None and resolved[1] == "dm"
 
 
@@ -147,16 +162,17 @@ def create_app() -> FastAPI:
         ]
 
     @app.delete("/api/campaigns/{token}")
-    async def delete_campaign(token: str):
-        """Borra una campaña y todo lo que contiene (solo su DM)."""
+    async def delete_campaign(token: str, request: Request, cleanup: BackgroundTasks):
+        """Borra una campaña y todo lo que contiene."""
         resolved = state.resolve_token(token)
         if resolved is None:
             raise HTTPException(status_code=404, detail="link inválido")
         campaign_id, role = resolved
-        if role != "dm":
-            raise HTTPException(status_code=403, detail="solo el DM puede borrar la campaña")
+        if not permissions.can(campaign_id, role, request.cookies.get(permissions.COOKIE_NAME), "deleteCampaign"):
+            raise HTTPException(status_code=403, detail="Necesitás permiso para borrar esta campaña.")
         campaign = state.campaigns[campaign_id]
 
+        permissions.forget_campaign(campaign_id)
         # cascada: objetos → escenas → variantes → personajes → assets (+archivos)
         scene_ids = {
             s.id for s in state.scenes.values() if s.campaign_id == campaign_id
@@ -179,9 +195,7 @@ def create_app() -> FastAPI:
         for a in [a for a in state.assets.values() if a.campaign_id == campaign_id]:
             state.mark_deleted(a)
             del state.assets[a.id]
-            file_path = config.ASSETS_DIR / a.filename
-            if file_path.exists():
-                file_path.unlink()
+            cleanup.add_task(_remove_asset_file, config.ASSETS_DIR / a.filename)
         state.mark_deleted(campaign)
         del state.campaigns[campaign_id]
         state.tokens.pop(campaign.dm_token, None)
@@ -205,6 +219,8 @@ def create_app() -> FastAPI:
 
     @app.post("/api/settings")
     async def save_settings(body: dict):
+        if not _is_dm_token(body.get("dm", "")):
+            raise HTTPException(status_code=403, detail="Solo el DM puede cambiar la grilla predeterminada.")
         state.save_settings(body.get("defaultGrid", {}))
         return {"ok": True}
 
@@ -215,18 +231,15 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="link inválido")
         campaign_id, role = resolved
         campaign = state.campaigns[campaign_id]
-        if ws.DICE_COOKIE not in request.cookies:
-            response.set_cookie(
-                ws.DICE_COOKIE, secrets.token_urlsafe(32), httponly=True,
-                samesite="strict", secure=request.url.scheme == "https",
-            )
-        response.headers["Cache-Control"] = "no-store"
+        permissions.ensure_cookie(request, response)
         return {"role": role, "campaignName": campaign.name}
 
     # ---- REST: uploads y biblioteca ---------------------------------------
     @app.post("/api/upload/{token}")
     async def upload_image(
         token: str,
+        request: Request,
+        response: Response,
         file: UploadFile = File(...),
         kind: str = Query(default="token"),
         name: str = Query(default=""),
@@ -237,22 +250,29 @@ def create_app() -> FastAPI:
         resolved = state.resolve_token(token)
         if resolved is None:
             raise HTTPException(status_code=403, detail="link inválido")
-        campaign_id, _role = resolved
+        campaign_id, role = resolved
         if kind not in ("token", "map", "other", "fill"):
             raise HTTPException(status_code=400, detail="kind inválido")
 
         content = await file.read()
+        if kind == "map" and not permissions.can(campaign_id, role, request.cookies.get(permissions.COOKIE_NAME), "maps"):
+            raise HTTPException(status_code=403, detail="Necesitás permiso para subir mapas.")
+        if kind == "token" and characterId:
+            character = state.characters.get(characterId)
+            if character is None or character.campaign_id != campaign_id:
+                raise HTTPException(status_code=404, detail="Personaje inexistente.")
         try:
             filename = uploads.process_image(content, kind)
         except uploads.UploadError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        owner_id = permissions.member_id(campaign_id, permissions.ensure_cookie(request, response))
         asset = db.Asset(
             id=uuid.uuid4().hex,
             campaign_id=campaign_id,
             filename=filename,
             kind=kind,
-            uploaded_by=name,
+            uploaded_by=f"member-v1:{owner_id}:{name}",
             created_at=time.time(),
         )
         state.assets[asset.id] = asset
@@ -330,7 +350,7 @@ def create_app() -> FastAPI:
         return {"id": variant.id}
 
     @app.delete("/api/assets/{token}/{asset_id}")
-    async def delete_asset(token: str, asset_id: str, name: str = Query(default="")):
+    async def delete_asset(token: str, asset_id: str, request: Request, cleanup: BackgroundTasks):
         resolved = state.resolve_token(token)
         if resolved is None:
             raise HTTPException(status_code=403, detail="link inválido")
@@ -338,8 +358,10 @@ def create_app() -> FastAPI:
         asset = state.assets.get(asset_id)
         if asset is None or asset.campaign_id != campaign_id:
             raise HTTPException(status_code=404, detail="asset inexistente")
-        if role != "dm" and asset.uploaded_by != name:
-            raise HTTPException(status_code=403, detail="solo el DM o quien lo subió")
+        cookie = request.cookies.get(permissions.COOKIE_NAME)
+        if not permissions.can(campaign_id, role, cookie, "library"):
+            if not cookie or asset.uploader()[0] != permissions.member_id(campaign_id, cookie):
+                raise HTTPException(status_code=403, detail="Necesitás permiso para borrar este recurso.")
 
         # borrar variantes que lo referencian (y personajes que queden vacíos)
         for variant in list(state.variants.values()):
@@ -356,13 +378,22 @@ def create_app() -> FastAPI:
                 state.mark_deleted(character)
                 del state.characters[character.id]
 
+        changed_background = False
+        for scene in state.campaign_scenes(campaign_id):
+            if scene.background_asset_id == asset_id:
+                scene.background_asset_id = None
+                state.mark_dirty(scene)
+                changed_background = changed_background or scene.is_active
         state.mark_deleted(asset)
         del state.assets[asset_id]
-        file_path = config.ASSETS_DIR / asset.filename
-        if file_path.exists():
-            file_path.unlink()
+        cleanup.add_task(_remove_asset_file, config.ASSETS_DIR / asset.filename)
         await state.flush()
         await ws.broadcast_library(campaign_id)
+        if changed_background:
+            active = state.active_scene(campaign_id)
+            room = ws.rooms.get(campaign_id)
+            if active and room:
+                await ws.broadcast_scene_update(room, active)
         return {"ok": True}
 
     # ---- assets en disco (inmutables: cache agresivo) ----------------------
@@ -371,7 +402,7 @@ def create_app() -> FastAPI:
         if "/" in filename or "\\" in filename or ".." in filename:
             raise HTTPException(status_code=400, detail="filename inválido")
         path = config.ASSETS_DIR / filename
-        if not path.exists():
+        if not path.exists() or not any(a.filename == filename for a in state.assets.values()):
             raise HTTPException(status_code=404, detail="no encontrado")
         return FileResponse(
             path,
@@ -381,13 +412,13 @@ def create_app() -> FastAPI:
 
     # ---- estado del túnel (para el banner del DM) ---------------------------
     @app.get("/api/tunnel/{token}")
-    async def tunnel_info(token: str):
+    async def tunnel_info(token: str, request: Request):
         resolved = state.resolve_token(token)
         if resolved is None:
             raise HTTPException(status_code=403, detail="link inválido")
         campaign_id, role = resolved
-        if role != "dm":
-            raise HTTPException(status_code=403, detail="solo el DM")
+        if not permissions.can(campaign_id, role, request.cookies.get(permissions.COOKIE_NAME), "invite"):
+            raise HTTPException(status_code=403, detail="Necesitás permiso para compartir el enlace.")
         campaign = state.campaigns[campaign_id]
         player_url = (
             f"{state.tunnel_url}/j/{campaign.player_token}" if state.tunnel_url else None

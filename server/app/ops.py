@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Callable
 from typing import Any
 
 from . import db
@@ -37,7 +38,11 @@ MAX_PAYLOAD_BYTES = 256 * 1024
 # Límite de sub-ops por batch (spec cliente: 1–16).
 MAX_BATCH_OPS = 16
 
-SCENE_OPS = {"switch", "create", "rename", "setGrid", "setBackground", "setLink", "removeLink", "delete"}
+SCENE_PERMISSIONS = {
+    "switch": "navigate",
+    "create": "scenes", "rename": "scenes", "delete": "scenes",
+    "setGrid": "maps", "setBackground": "maps", "setLink": "maps", "removeLink": "maps",
+}
 EPHEMERAL_OPS = {"cursor.move", "ping", "camera.sync", "presence.rename", "presence.visibility"}
 META_OPS = {"undo", "redo"}
 
@@ -62,6 +67,20 @@ def check_payload_size(payload: Any) -> None:
 # ---- validación de permisos ----------------------------------------------
 
 
+BOARD_OWNER_PREFIX = "board-v1:"
+
+
+def _owns(owner: str, actor: str, legacy_id: str | None) -> bool:
+    return owner == actor or (owner == legacy_id and not owner.startswith(BOARD_OWNER_PREFIX))
+
+
+def _may_edit(scene: db.Scene, obj_type: str, owner: str, actor: str, manage_objects: bool,
+              legacy_id: str | None) -> bool:
+    if manage_objects or _owns(owner, actor, legacy_id):
+        return True
+    return obj_type == "token" and GridConfig.from_dict(json.loads(scene.grid_config_json)).playersMoveAny
+
+
 def validate(
     state: AppState,
     role: Role,
@@ -69,35 +88,65 @@ def validate(
     scene: db.Scene,
     op_type: str,
     payload: dict[str, Any],
+    can: Callable[[str], bool] | None = None,
+    legacy_id: str | None = None,
 ) -> None:
+    def allowed(permission: str) -> bool:
+        return can(permission) if can is not None else role == "dm"
+
     if op_type in META_OPS or op_type in EPHEMERAL_OPS:
-        if op_type == "camera.sync" and role != "dm":
-            raise OpError("solo el DM puede sincronizar la cámara")
+        if op_type == "camera.sync" and not allowed("camera"):
+            raise OpError("necesitás permiso del DM para transmitir la cámara")
         return
 
     prefix, action = split_op(op_type)
 
     if prefix == "scene":
-        if role != "dm":
-            raise OpError("solo el DM puede modificar escenas")
-        if action not in SCENE_OPS:
+        permission = SCENE_PERMISSIONS.get(action)
+        if permission is None:
             raise OpError(f"op de escena desconocida: {op_type}")
+        if not allowed(permission):
+            raise OpError("necesitás permiso del DM para esta acción de escena")
+        if action == "create":
+            scene_id = payload.get("id")
+            if not isinstance(scene_id, str) or not scene_id:
+                raise OpError("se necesita un identificador para la escena nueva")
+            if scene_id in state.scenes:
+                raise OpError("el identificador de escena ya está en uso")
+        if action == "setGrid" and role != "dm":
+            current = GridConfig.from_dict(json.loads(scene.grid_config_json)).playersMoveAny
+            patch = "patch" in payload
+            grid = payload.get("patch" if patch else "grid", {})
+            if not isinstance(grid, dict):
+                raise OpError("configuración de grilla inválida")
+            if grid.get("playersMoveAny", current if patch else GridConfig().playersMoveAny) is not current:
+                raise OpError("solo el DM puede cambiar los permisos sobre tokens")
         return
 
     if prefix not in OBJECT_TYPES:
         raise OpError(f"tipo de op desconocido: {op_type}")
 
-    if action == "add":
-        if not payload.get("id"):
-            raise OpError("add requiere id (uuid generado por el cliente)")
-        return
+    if action in ("add", "duplicate"):
+        if "owner" in payload and payload["owner"] != client_id:
+            raise OpError("el propietario de un objeto nuevo es quien lo crea")
+        new_id = payload.get("newId" if action == "duplicate" else "id")
+        if not isinstance(new_id, str) or not new_id:
+            raise OpError("se necesita un identificador para el objeto nuevo")
+        existing = state.objects.get(new_id)
+        if existing and (existing.scene_id != scene.id or not _owns(existing.owner, client_id, legacy_id)
+                         or existing.type != OBJECT_TYPES[prefix]):
+            raise OpError("el identificador de objeto ya está en uso")
+        if action == "add":
+            return
 
     obj_id = payload.get("id")
-    if not obj_id:
+    if not isinstance(obj_id, str) or not obj_id:
         raise OpError(f"{op_type} requiere id")
     obj = state.objects.get(obj_id)
     if obj is None or obj.scene_id != scene.id:
         raise OpError("objeto inexistente o de otra escena")
+    if obj.type != OBJECT_TYPES[prefix]:
+        raise OpError("tipo de objeto incorrecto")
 
     if action == "reorder":
         z = payload.get("z_index")
@@ -105,15 +154,7 @@ def validate(
             raise OpError("reorder requiere z_index entero")
 
     if action in ("move", "update", "remove", "setVariant", "duplicate", "reorder"):
-        if role == "dm":
-            return
-        # Jugadores: tokens propios siempre; cualquiera si la escena lo permite.
-        if obj.type == "token":
-            grid = GridConfig.from_dict(json.loads(scene.grid_config_json))
-            if grid.playersMoveAny or obj.owner == client_id:
-                return
-            raise OpError("no podés modificar tokens ajenos")
-        if obj.owner == client_id:
+        if _may_edit(scene, obj.type, obj.owner, client_id, allowed("objects"), legacy_id):
             return
         raise OpError("solo podés modificar tus propios objetos")
 
@@ -192,7 +233,7 @@ def apply(
 def _apply_scene(
     state: AppState, scene: db.Scene, action: str, payload: dict[str, Any]
 ) -> None:
-    if action in ("setGrid", "setLink", "removeLink") and payload.get("sceneId", scene.id) != scene.id:
+    if action in ("setGrid", "setBackground", "setLink", "removeLink") and payload.get("sceneId", scene.id) != scene.id:
         raise OpError("la escena de origen ya no está activa")
     if action == "setGrid":
         # Compartimos la columna JSON, pero editar la grilla nunca reemplaza sus enlaces.
@@ -229,7 +270,12 @@ def _apply_scene(
         scene.grid_config_json = json.dumps(config)
         state.mark_dirty(scene)
     elif action == "setBackground":
-        scene.background_asset_id = payload.get("assetId")
+        asset_id = payload.get("assetId")
+        if asset_id is not None:
+            asset = state.assets.get(asset_id) if isinstance(asset_id, str) else None
+            if asset is None or asset.kind != "map" or asset.campaign_id != scene.campaign_id:
+                raise OpError("elegí un mapa de esta campaña")
+        scene.background_asset_id = asset_id
         state.mark_dirty(scene)
     elif action == "rename":
         target = state.scenes.get(payload.get("sceneId", scene.id))
@@ -323,6 +369,7 @@ def compute_inverse(
                 # escena donde se borró: si el DM cambió de escena, la
                 # recreación se descarta (no resucita en la escena activa)
                 "scene_id": obj.scene_id,
+                "owner": obj.owner,
                 "data": json.loads(obj.data_json),
             },
         }
@@ -367,26 +414,25 @@ def apply_inverse(
     scene: db.Scene,
     client_id: str,
     inverse: dict[str, Any],
+    manage_objects: bool = True,
+    legacy_id: str | None = None,
 ) -> bool:
     """Aplica una inversa. False si se descartó (objeto ausente, per spec)."""
     op_type = inverse["type"]
     payload = inverse["payload"]
     prefix, action = split_op(op_type)
 
-    if action == "restore":
+    if action in ("restore", "move", "remove", "reorder"):
         obj = state.objects.get(payload["id"])
-        if obj is None or obj.scene_id != scene.id:
+        if (obj is None or obj.scene_id != scene.id or obj.type != OBJECT_TYPES[prefix]
+                or not _may_edit(scene, obj.type, obj.owner, client_id, manage_objects, legacy_id)):
             return False
-        obj.data_json = json.dumps(payload["data"])
-        touch(obj)
-        state.mark_dirty(obj)
-        return True
-
-    if action in ("move", "remove", "reorder"):
-        obj = state.objects.get(payload["id"])
-        if obj is None or obj.scene_id != scene.id:
-            return False  # descartar y seguir con el anterior
-        apply(state, scene, client_id, op_type, payload)
+        if action == "restore":
+            obj.data_json = json.dumps(payload["data"])
+            touch(obj)
+            state.mark_dirty(obj)
+        else:
+            apply(state, scene, client_id, op_type, payload)
         return True
 
     if action == "add":
@@ -394,9 +440,11 @@ def apply_inverse(
         # Solo si seguimos en la escena donde se borró: las demás ramas
         # descartan cuando el objeto no es de la escena activa; acá no hay
         # objeto que chequear, así que manda el scene_id registrado.
-        if payload.get("scene_id") != scene.id:
+        owner = payload.get("owner", client_id)
+        if (payload.get("scene_id") != scene.id or payload["id"] in state.objects
+                or not _may_edit(scene, OBJECT_TYPES[prefix], owner, client_id, manage_objects, legacy_id)):
             return False
-        apply(state, scene, client_id, op_type, payload)
+        apply(state, scene, owner, op_type, payload)
         return True
 
     raise OpError(f"inversa desconocida: {op_type}")
@@ -411,6 +459,8 @@ def apply_batch(
     client_id: str,
     scene: db.Scene,
     payload: dict[str, Any],
+    can: Callable[[str], bool] | None = None,
+    legacy_id: str | None = None,
 ) -> dict[str, Any]:
     """Valida y aplica un batch de sub-ops EN ORDEN. Devuelve la inversa (batch).
 
@@ -440,7 +490,7 @@ def apply_batch(
     done: list[dict[str, Any]] = []  # inversas de lo ya aplicado (rollback)
     try:
         for sub in sub_ops:
-            validate(state, role, client_id, scene, sub["type"], sub["payload"])
+            validate(state, role, client_id, scene, sub["type"], sub["payload"], can, legacy_id)
             inv = compute_inverse(state, scene, sub["type"], sub["payload"])
             apply(state, scene, client_id, sub["type"], sub["payload"])
             assert inv is not None  # op de objeto ya validada siempre tiene inversa
@@ -458,6 +508,8 @@ def apply_batch_inverse(
     scene: db.Scene,
     client_id: str,
     sub_inverses: list[dict[str, Any]],
+    manage_objects: bool = True,
+    legacy_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Aplica las sub-inversas de un batch en orden (camino de undo/redo).
 
@@ -470,7 +522,7 @@ def apply_batch_inverse(
     re_invs: list[dict[str, Any]] = []
     for inv in sub_inverses:
         re_inv = compute_inverse(state, scene, inv["type"], inv["payload"])
-        if not apply_inverse(state, scene, client_id, inv):
+        if not apply_inverse(state, scene, client_id, inv, manage_objects, legacy_id):
             for r in reversed(done):
                 apply_inverse(state, scene, client_id, r)
             return None, False
@@ -487,6 +539,8 @@ def undo_step(
     campaign_id: str,
     client_id: str,
     kind: str,  # "undo" | "redo"
+    manage_objects: bool = True,
+    legacy_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Un paso de undo/redo: devuelve la inversa aplicada (para broadcast).
 
@@ -509,12 +563,12 @@ def undo_step(
             # La re-inversa de un batch solo se puede computar contra el
             # estado evolucionando: apply_batch_inverse intercala ambas cosas.
             re_inverse, applied = apply_batch_inverse(
-                state, scene, client_id, inverse["payload"]["ops"]
+                state, scene, client_id, inverse["payload"]["ops"], manage_objects, legacy_id
             )
         else:
             re_inverse = compute_inverse(state, scene, inverse["type"], inverse["payload"])
             try:
-                applied = apply_inverse(state, scene, client_id, inverse)
+                applied = apply_inverse(state, scene, client_id, inverse, manage_objects, legacy_id)
             except OpError:
                 applied = False
         if not applied:

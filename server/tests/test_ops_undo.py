@@ -116,6 +116,72 @@ def test_player_only_dm_camera_sync(campaign):
     ops.validate(state, "dm", "dm-client", scene, "camera.sync", {})
 
 
+@pytest.mark.parametrize(("op_type", "key"), [
+    ("scene.create", "scenes"), ("scene.rename", "scenes"), ("scene.delete", "scenes"),
+    ("scene.switch", "navigate"), ("scene.setGrid", "maps"), ("scene.setBackground", "maps"),
+    ("scene.setLink", "maps"), ("scene.removeLink", "maps"), ("camera.sync", "camera"),
+])
+def test_each_board_permission_only_allows_its_operations(campaign, op_type, key):
+    from app import permissions
+
+    scene = campaign["scene"]
+    payload = {"id": "esc2"} if op_type == "scene.create" else {}
+    for granted in permissions.KEYS:
+        if granted == key:
+            ops.validate(state, "player", "ana", scene, op_type, payload, {granted}.__contains__)
+        else:
+            with pytest.raises(ops.OpError):
+                ops.validate(state, "player", "ana", scene, op_type, payload, {granted}.__contains__)
+
+
+def test_map_editor_cannot_change_token_permissions(campaign):
+    scene = campaign["scene"]
+    scene.grid_config_json = json.dumps({"playersMoveAny": False})
+    for field in ("grid", "patch"):
+        with pytest.raises(ops.OpError):
+            ops.validate(state, "player", "ana", scene, "scene.setGrid",
+                         {field: {"playersMoveAny": True}}, {"maps"}.__contains__)
+    with pytest.raises(ops.OpError):
+        ops.validate(state, "player", "ana", scene, "scene.setGrid",
+                     {"grid": {"cellSize": 72}}, {"maps"}.__contains__)
+    ops.validate(state, "player", "ana", scene, "scene.setGrid",
+                 {"patch": {"cellSize": 72}}, {"maps"}.__contains__)
+
+
+def test_object_permissions_on_batch_undo_and_redo(campaign):
+    import asyncio
+
+    from app import db
+    from app.undo import undo_manager
+
+    scene = campaign["scene"]
+    ops.apply(state, scene, "dm", "draw.add", {"id": "wall", "data": {"x": 4}})
+    # Se borra primero el dibujo ajeno; deshacer debe recrearlo con el dueño original.
+    edits = {"ops": [
+        {"type": "draw.remove", "payload": {"id": "wall"}},
+        {"type": "draw.add", "payload": {"id": "mark"}},
+    ]}
+    grants = {"objects"}
+    inv = ops.apply_batch(state, "player", "ana", scene, edits, grants.__contains__)
+    undo_manager.push_undo("camp1", "ana", inv)
+    assert ops.undo_step(state, scene, undo_manager, "camp1", "ana", "undo", manage_objects=True)
+    assert state.objects["wall"].owner == "dm" and "mark" not in state.objects
+    asyncio.run(state.flush())
+    assert [(obj.id, obj.owner) for obj in db.load_all().objects] == [("wall", "dm")]
+
+    grants.clear()
+    assert not ops.undo_step(state, scene, undo_manager, "camp1", "ana", "redo", manage_objects=False)
+    assert state.objects["wall"].owner == "dm" and "mark" not in state.objects
+    with pytest.raises(ops.OpError):
+        ops.apply_batch(state, "player", "ana", scene, edits, grants.__contains__)
+    # Un undo que empezó revocando una alta propia también revierte ese paso si
+    # el siguiente objeto del mismo lote requiere un permiso que ya se retiró.
+    inv = ops.apply_batch(state, "player", "ana", scene, edits, {"objects"}.__contains__)
+    undo_manager.push_undo("camp1", "ana", inv)
+    assert not ops.undo_step(state, scene, undo_manager, "camp1", "ana", "undo", manage_objects=False)
+    assert state.objects["mark"].owner == "ana" and "wall" not in state.objects
+
+
 def test_op_on_other_scene_rejected(campaign):
     scene = campaign["scene"]
     ops.apply(state, scene, "dm-client", "token.add",

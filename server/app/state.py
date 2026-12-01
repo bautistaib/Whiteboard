@@ -39,7 +39,7 @@ class AppState:
 
         # Dirty tracking para el flush debounced
         self._dirty: dict[str, db.SQLModel] = {}
-        self._deleted: list[db.SQLModel] = []
+        self._deleted: dict[str, db.SQLModel] = {}
         self._flush_task: asyncio.Task | None = None
 
     # ---- settings (default grid persistente entre sesiones) ----------------
@@ -102,18 +102,20 @@ class AppState:
 
     def mark_dirty(self, row: db.SQLModel) -> None:
         key = f"{row.__class__.__name__}:{getattr(row, 'id', '')}"
+        # Una inversa puede recrear la fila antes del próximo flush.
+        self._deleted.pop(key, None)
         self._dirty[key] = row
 
     def mark_deleted(self, row: db.SQLModel) -> None:
         key = f"{row.__class__.__name__}:{getattr(row, 'id', '')}"
         self._dirty.pop(key, None)
-        self._deleted.append(row)
+        self._deleted[key] = row
 
     async def flush(self) -> None:
         if not self._dirty and not self._deleted:
             return
         dirty = list(self._dirty.values())
-        deleted = self._deleted[:]
+        deleted = list(self._deleted.values())
         self._dirty.clear()
         self._deleted.clear()
         # SQLite síncrono: correr fuera del loop para no bloquear el WS.

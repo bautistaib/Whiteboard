@@ -1,11 +1,13 @@
 """Tests de biblioteca REST: variantes, borrado de assets y cascadas."""
 
 import io
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from app import permissions
 from app.main import create_app
 from app.state import state
 
@@ -80,8 +82,9 @@ def test_add_variant_endpoint(client, campaign):
 def test_delete_asset_permission_rules(client, campaign):
     # Ana sube un token; otro jugador no puede borrarlo; el DM sí
     uploaded = upload(client, campaign["player_token"], name="Ana").json()
+    client.cookies.clear()
     resp = client.delete(
-        f"/api/assets/{campaign['player_token']}/{uploaded['id']}?name=Otro"
+        f"/api/assets/{campaign['player_token']}/{uploaded['id']}?name=Ana"
     )
     assert resp.status_code == 403
     resp = client.delete(f"/api/assets/{campaign['dm_token']}/{uploaded['id']}")
@@ -111,6 +114,35 @@ def test_delete_asset_removes_file(client, campaign):
     assert not path.exists()
 
 
+def test_removing_map_clears_scene_and_retries_busy_file(client, campaign, monkeypatch):
+    from app import config
+
+    dm = campaign["dm_token"]
+    uploaded = upload(client, dm, kind="map").json()
+    path = config.ASSETS_DIR / uploaded["filename"]
+    original_unlink = Path.unlink
+    attempts = []
+
+    def busy_once(self, *args, **kwargs):
+        if self == path:
+            attempts.append(self)
+            if len(attempts) == 1:
+                raise PermissionError("descarga en curso")
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", busy_once)
+    with client.websocket_connect(f"/ws/{dm}") as sock:
+        for _ in range(3):  # snapshot, enlace de invitación y presencia
+            sock.receive_json()
+        sock.send_json({"type": "scene.setBackground", "payload": {"assetId": uploaded["id"]}})
+        assert sock.receive_json()["scene"]["backgroundAssetId"] == uploaded["id"]
+        assert client.delete(f"/api/assets/{dm}/{uploaded['id']}").status_code == 200
+        assert sock.receive_json()["type"] == "library.update"
+        assert sock.receive_json()["scene"]["backgroundAssetId"] is None
+    assert len(attempts) == 2
+    assert not path.exists()
+
+
 def test_serve_asset_path_traversal_blocked(client, campaign):
     # ".." encoded llega al endpoint como filename literal → rechazado
     assert client.get("/assets/%2E%2E").status_code == 400
@@ -127,3 +159,26 @@ def test_tunnel_info_dm_only(client, campaign):
     resp = client.get(f"/api/tunnel/{campaign['dm_token']}")
     assert resp.status_code == 200
     assert resp.json()["url"] is None  # TUNNEL=off en tests
+
+
+def test_rest_actions_follow_current_grants(client, campaign):
+    token = campaign["player_token"]
+    campaign_id = state.tokens[token][0]
+    foreign = upload(client, campaign["dm_token"]).json()["id"]
+    client.cookies.clear()
+    client.get(f"/api/session/{token}")
+    member = permissions.member_id(campaign_id, client.cookies[permissions.COOKIE_NAME])
+    asset_url = f"/api/assets/{token}/{foreign}"
+    assert upload(client, token, kind="map").status_code == 403
+    assert client.delete(asset_url).status_code == 403
+    assert client.delete(f"/api/campaigns/{token}").status_code == 403
+    permissions.set_grants(campaign_id, member, "Ana", ["maps", "invite", "library"])
+    assert upload(client, token, kind="map").status_code == 200
+    assert client.get(f"/api/tunnel/{token}").status_code == 200
+    assert client.post("/api/settings", json={"dm": token, "defaultGrid": {}}).status_code == 403
+    assert client.delete(asset_url).status_code == 200
+    permissions.set_grants(campaign_id, member, "Ana", ["deleteCampaign"])
+    assert upload(client, token, kind="map").status_code == 403
+    assert client.get(f"/api/tunnel/{token}").status_code == 403
+    assert client.delete(f"/api/campaigns/{token}").status_code == 200
+    assert permissions.records(campaign_id) == {}

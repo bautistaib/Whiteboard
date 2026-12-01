@@ -9,16 +9,16 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
-from fastapi import WebSocket
+from fastapi import Response, WebSocket
 
-from . import db, dice, ops
+from . import db, dice, ops, permissions
 from .state import AppState, Role, state
 from .undo import undo_manager
 
 log = logging.getLogger("ws")
-DICE_COOKIE = "ttrpg_private_dice"
 
 
 @dataclass
@@ -31,11 +31,35 @@ class Connection:
     visible: bool = True
     cursor: tuple[float, float] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
-    dice_cookie: str = field(default_factory=lambda: uuid.uuid4().hex)
+    browser_cookie: str | None = None
+    connection_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     @property
     def dice_owner(self) -> tuple[str, str, str]:
-        return self.client_id, self.role, self.dice_cookie
+        return self.client_id, self.role, self.browser_cookie or self.connection_id
+
+    @property
+    def member_id(self) -> str | None:
+        return permissions.member_id(self.campaign_id, self.browser_cookie) if self.browser_cookie else None
+
+    @cached_property
+    def object_owner_id(self) -> str:
+        scope = f"{self.campaign_id}:board:{self.role}"
+        identity = permissions.member_id(scope, self.browser_cookie or self.connection_id)
+        return f"{ops.BOARD_OWNER_PREFIX}{identity}"
+
+    def can(self, permission: str) -> bool:
+        return permissions.can(self.campaign_id, self.role, self.browser_cookie, permission)
+
+    def remember_name(self) -> None:
+        member = self.member_id
+        if self.role == "player" and member:
+            grant = permissions.records(self.campaign_id).get(member)
+            if grant and grant["name"] != self.name:
+                try:
+                    permissions.set_grants(self.campaign_id, member, self.name, grant["permissions"])
+                except OSError:
+                    log.exception("No se pudo actualizar el nombre del participante")
 
 
 class Room:
@@ -106,12 +130,54 @@ def presence_list(room: Room) -> list[dict[str, Any]]:
     return list(seen.values())
 
 
-def _object_json(obj: db.SceneObject) -> dict[str, Any]:
+def permission_members(campaign_id: str, room: Room) -> dict[str, dict[str, Any]]:
+    members = {
+        key: {"id": key, **record, "online": False}
+        for key, record in permissions.records(campaign_id).items()
+    }
+    for tab in room.conns:
+        member = tab.member_id
+        if tab.role == "player" and member:
+            item = members.setdefault(member, {"id": member, "permissions": []})
+            item.update(name=tab.name, online=True)
+    return members
+
+
+def permission_fields(conn: Connection, room: Room) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "permissions": permissions.effective(conn.campaign_id, conn.role, conn.browser_cookie),
+    }
+    if conn.role == "dm":
+        fields["permissionMembers"] = list(permission_members(conn.campaign_id, room).values())
+    return fields
+
+
+async def send_to_active(room: Room, conn: Connection, message: dict[str, Any]) -> None:
+    try:
+        await send(conn, message)
+    except Exception:  # noqa: BLE001 — las otras pestañas siguen recibiendo el cambio
+        if conn in room.conns:
+            room.conns.remove(conn)
+
+
+async def broadcast_presence(room: Room) -> None:
+    message = {"type": "presence", "users": presence_list(room)}
+    for conn in list(room.conns):
+        if conn.role == "dm":
+            members = list(permission_members(conn.campaign_id, room).values())
+            await send_to_active(room, conn, {**message, "permissionMembers": members})
+        else:
+            await send_to_active(room, conn, message)
+
+
+def _object_json(obj: db.SceneObject, conn: Connection) -> dict[str, Any]:
     return {
         "id": obj.id,
         "type": obj.type,
         "z": obj.z_index,
-        "owner": obj.owner,
+        "objectOwnerId": obj.owner,
+        # Clientes anteriores comparan owner con su propio clientId al reconectar.
+        "owner": conn.client_id if obj.owner == conn.object_owner_id else obj.owner,
         "data": json.loads(obj.data_json),
     }
 
@@ -147,26 +213,20 @@ def build_snapshot(conn: Connection) -> dict[str, Any]:
     return {
         "type": "scene.snapshot",
         "serverTime": time.time(),
-        "you": {"clientId": conn.client_id, "name": conn.name, "role": conn.role},
+        "you": {"clientId": conn.client_id, "name": conn.name, "role": conn.role,
+                "memberId": conn.member_id, "objectOwnerId": conn.object_owner_id},
+        **permission_fields(conn, get_room(conn.campaign_id)),
         "campaign": {"id": campaign.id, "name": campaign.name},
         "scene": _scene_details(scene),
         "scenes": [
             _scene_summary(s) for s in state.campaign_scenes(conn.campaign_id)
         ],
-        "objects": [_object_json(o) for o in state.scene_objects(scene.id)],
+        "objects": [_object_json(o, conn) for o in state.scene_objects(scene.id)],
         "users": presence_list(get_room(conn.campaign_id)),
         "diceRolls": [dice.roll_for_client(roll, conn.client_id)
                       for roll in get_room(conn.campaign_id).visible_rolls(conn)],
         "library": {
-            "assets": [
-                {
-                    "id": a.id,
-                    "filename": a.filename,
-                    "kind": a.kind,
-                    "uploadedBy": a.uploaded_by,
-                }
-                for a in assets
-            ],
+            "assets": [a.public_info() for a in assets],
             "characters": [{"id": c.id, "name": c.name} for c in characters],
             "variants": [
                 {
@@ -200,15 +260,7 @@ async def broadcast_library(campaign_id: str) -> None:
         {
             "type": "library.update",
             "library": {
-                "assets": [
-                    {
-                        "id": a.id,
-                        "filename": a.filename,
-                        "kind": a.kind,
-                        "uploadedBy": a.uploaded_by,
-                    }
-                    for a in assets
-                ],
+                "assets": [a.public_info() for a in assets],
                 "characters": [{"id": c.id, "name": c.name} for c in characters],
                 "variants": [
                     {
@@ -238,7 +290,7 @@ async def broadcast_tunnel_url(url: str | None) -> None:
     state.tunnel_url = url
     for room in rooms.values():
         for conn in room.conns:
-            if conn.role == "dm":
+            if conn.can("invite"):
                 try:
                     await send(conn, {"type": "tunnel.url", "url": _player_url(conn)})
                 except Exception:  # noqa: BLE001
@@ -256,20 +308,22 @@ async def handle_connection(ws: WebSocket, token: str, name: str, client_id: str
         await ws.close(code=4409)
         return
 
-    await ws.accept()
     conn = Connection(ws=ws, campaign_id=campaign_id, client_id=client_id, name=name, role=role, visible=visible)
-    if cookie := ws.cookies.get(DICE_COOKIE):
-        conn.dice_cookie = cookie
+    conn.browser_cookie = ws.cookies.get(permissions.COOKIE_NAME)
+    if conn.browser_cookie:
+        await ws.accept()
+    else:
+        response = Response()
+        conn.browser_cookie = permissions.ensure_cookie(ws, response)
+        await ws.accept(headers=[(b"set-cookie", response.headers["set-cookie"].encode("latin-1"))])
     room = get_room(campaign_id)
     room.conns.append(conn)
     try:
+        conn.remember_name()
         await send(conn, build_snapshot(conn))
-        if role == "dm":
+        if conn.can("invite"):
             await send(conn, {"type": "tunnel.url", "url": _player_url(conn)})
-        await broadcast(
-            room,
-            {"type": "presence", "users": presence_list(room)},
-        )
+        await broadcast_presence(room)
 
         while True:
             raw = await ws.receive_text()
@@ -290,7 +344,7 @@ async def handle_connection(ws: WebSocket, token: str, name: str, client_id: str
         if conn in room.conns:
             room.conns.remove(conn)
         try:
-            await broadcast(room, {"type": "presence", "users": presence_list(room)})
+            await broadcast_presence(room)
         except Exception:  # noqa: BLE001
             pass
 
@@ -301,6 +355,10 @@ async def dispatch(
     op_type = msg.get("type", "")
     payload = msg.get("payload") or {}
     op_id = msg.get("opId")
+
+    if op_type == "permissions.set":
+        await set_permission(conn, room, payload, op_id)
+        return
 
     if op_type == "heartbeat":
         await send(conn, {"type": "heartbeat", "serverTime": time.time(), "sentAt": msg.get("sentAt")})
@@ -338,16 +396,18 @@ async def dispatch(
         visible = payload.get("visible") if isinstance(payload, dict) else None
         if isinstance(visible, bool) and conn.visible != visible:
             conn.visible = visible
-            await broadcast(room, {"type": "presence", "users": presence_list(room)})
+            await broadcast_presence(room)
         return
     if op_type == "presence.rename":
         for tab in room.conns:
-            if tab.client_id == conn.client_id:
+            if tab.client_id == conn.client_id and tab.browser_cookie == conn.browser_cookie and tab.role == conn.role:
                 tab.name = str(payload.get("name", ""))[:32] or "Anónimo"
-        await broadcast(room, {"type": "presence", "users": presence_list(room)})
+        conn.remember_name()
+        await broadcast_presence(room)
         return
     if op_type == "camera.sync":
-        if conn.role != "dm":
+        if not conn.can("camera"):
+            await send(conn, {"type": "error", "opId": op_id, "reason": "Necesitás permiso del DM para transmitir la cámara."})
             return
         await broadcast(
             room,
@@ -371,21 +431,21 @@ async def dispatch(
         if op_type == "batch":
             # Valida+aplica las sub-ops en orden (atómico) y devuelve la
             # inversa del batch, que fluye por el undo como una op más.
-            inverse = ops.apply_batch(state, conn.role, conn.client_id, scene, payload)
+            inverse = ops.apply_batch(state, conn.role, conn.object_owner_id, scene, payload, conn.can, conn.client_id)
         else:
-            ops.validate(state, conn.role, conn.client_id, scene, op_type, payload)
+            ops.validate(state, conn.role, conn.object_owner_id, scene, op_type, payload, conn.can, conn.client_id)
             inverse = ops.compute_inverse(state, scene, op_type, payload)
-            ops.apply(state, scene, conn.client_id, op_type, payload)
+            ops.apply(state, scene, conn.object_owner_id, op_type, payload)
     except ops.OpError as exc:
         await send(conn, {"type": "error", "opId": op_id, "reason": str(exc)})
         return
 
-    undo_manager.push_undo(conn.campaign_id, conn.client_id, inverse)
+    undo_manager.push_undo(conn.campaign_id, conn.object_owner_id, inverse)
 
     prefix = op_type.split(".", 1)[0]
     if prefix == "scene":
         await state.flush()  # persistir cambio de escena/calibración de inmediato
-        await broadcast_scene_state(conn, room, scene, op_type, payload)
+        await broadcast_scene_state(room, scene, op_type, payload)
         return
 
     # Normalización del broadcast
@@ -417,10 +477,48 @@ async def dispatch(
                 "payload": bcast_payload,
                 "author": conn.name,
                 "clientId": conn.client_id,
+                "objectOwnerId": conn.object_owner_id,
                 "seq": room.next_seq(),
             },
         },
     )
+
+
+async def set_permission(conn: Connection, room: Room, payload: Any, op_id: Any) -> None:
+    try:
+        if conn.role != "dm":
+            raise ops.OpError("Solo el DM puede delegar permisos.")
+        ops.check_payload_size(payload)
+        if not isinstance(payload, dict):
+            raise ops.OpError("El cambio de permiso debe ser un objeto.")
+        member, key, enabled = payload.get("memberId"), payload.get("permission"), payload.get("enabled")
+        if not isinstance(member, str) or key not in permissions.KEYS or not isinstance(enabled, bool):
+            raise ops.OpError("Elegí un participante y un permiso válido.")
+        target = permission_members(conn.campaign_id, room).get(member)
+        if target is None:
+            raise ops.OpError("El participante ya no está disponible.")
+        keys = set(target["permissions"])
+        if enabled:
+            keys.add(key)
+        else:
+            keys.discard(key)
+        permissions.set_grants(conn.campaign_id, member, target["name"], list(keys))
+    except (ops.OpError, OSError) as exc:
+        reason = str(exc) if isinstance(exc, ops.OpError) else "No se pudo guardar el cambio de permiso."
+        await send(conn, {"type": "error", "opId": op_id, "reason": reason})
+        return
+    for tab in list(room.conns):
+        if tab.role != "dm" and tab.member_id != member:
+            continue
+        message = {"type": "permissions.update", **permission_fields(tab, room)}
+        if tab is conn:
+            message["opId"] = op_id
+        await send_to_active(room, tab, message)
+        if key == "invite" and tab.role == "player":
+            await send_to_active(room, tab, {"type": "tunnel.url", "url": _player_url(tab) if tab.can("invite") else None})
+        if tab.role == "player" and not enabled and key in ("maps", "objects"):
+            # Reconciliar previsualizaciones locales de grilla o arrastres en curso.
+            await send_to_active(room, tab, build_snapshot(tab))
 
 
 async def handle_dice_roll(
@@ -488,7 +586,7 @@ async def handle_undo_redo(
     conn: Connection, room: Room, scene: db.Scene, kind: str
 ) -> None:
     inverse = ops.undo_step(
-        state, scene, undo_manager, conn.campaign_id, conn.client_id, kind
+        state, scene, undo_manager, conn.campaign_id, conn.object_owner_id, kind, conn.can("objects"), conn.client_id
     )
     if inverse is None:
         return
@@ -502,6 +600,7 @@ async def handle_undo_redo(
                 "payload": inverse["payload"],
                 "author": conn.name,
                 "clientId": conn.client_id,
+                "objectOwnerId": conn.object_owner_id,
                 "seq": room.next_seq(),
             },
         },
@@ -509,7 +608,6 @@ async def handle_undo_redo(
 
 
 async def broadcast_scene_state(
-    conn: Connection,
     room: Room,
     scene: db.Scene,
     op_type: str,
@@ -525,6 +623,10 @@ async def broadcast_scene_state(
         await broadcast(room, {"type": "scene.switched", "sceneId": payload["sceneId"]})
         return
 
+    await broadcast_scene_update(room, scene)
+
+
+async def broadcast_scene_update(room: Room, scene: db.Scene) -> None:
     if not scene.is_active:
         return
     await broadcast(
@@ -532,7 +634,7 @@ async def broadcast_scene_state(
         {
             "type": "scene.update",
             "scenes": [
-                _scene_summary(s) for s in state.campaign_scenes(conn.campaign_id)
+                _scene_summary(s) for s in state.campaign_scenes(scene.campaign_id)
             ],
             "scene": _scene_details(scene),
         },

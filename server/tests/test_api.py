@@ -198,11 +198,11 @@ def test_delete_campaign_closes_room(client, campaign):
             sock.receive_json()
 
 
-def test_settings_persist_default_grid(client):
+def test_settings_persist_default_grid(client, campaign):
     assert client.get("/api/settings").json() == {"defaultGrid": {}}
     resp = client.post(
         "/api/settings",
-        json={"defaultGrid": {"cellSize": 100, "metersPerCell": 2.0}},
+        json={"dm": campaign["dm_token"], "defaultGrid": {"cellSize": 100, "metersPerCell": 2.0}},
     )
     assert resp.status_code == 200
     from app import config

@@ -49,6 +49,19 @@ class Asset(SQLModel, table=True):
     uploaded_by: str = ""
     created_at: float = 0.0
 
+    def uploader(self) -> tuple[str | None, str]:
+        """Las subidas anteriores a los permisos solo guardaban un nombre."""
+        if self.uploaded_by.startswith("member-v1:"):
+            owner, separator, name = self.uploaded_by.removeprefix("member-v1:").partition(":")
+            if owner and separator:
+                return owner, name
+        return None, self.uploaded_by
+
+    def public_info(self) -> dict[str, str | None]:
+        owner, name = self.uploader()
+        return {"id": self.id, "filename": self.filename, "kind": self.kind,
+                "uploadedBy": name, "ownerId": owner}
+
 
 class Character(SQLModel, table=True):
     __tablename__: Any = "characters"

@@ -8,6 +8,7 @@ from app.undo import undo_manager
 @pytest.fixture(autouse=True)
 def fresh_state(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TUNNEL", False)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     db.reset_engine_for_tests(tmp_path / "test.db")
     state.__init__()
     undo_manager.__init__()

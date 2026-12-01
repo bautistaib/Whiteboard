@@ -212,7 +212,7 @@ def _connect_dm(ws_client, ws_campaign):
 
 def test_batch_broadcasts_as_single_op(ws_client, ws_campaign):
     with _connect_dm(ws_client, ws_campaign) as dm:
-        dm.receive_json()  # snapshot
+        actor = dm.receive_json()["you"]["objectOwnerId"]
         dm.receive_json()  # tunnel.url
         dm.receive_json()  # presence
 
@@ -233,7 +233,7 @@ def test_batch_broadcasts_as_single_op(ws_client, ws_campaign):
 
         # UNA entrada de undo para todo el batch
         campaign_id = next(iter(state.campaigns))
-        assert len(um._stacks[(campaign_id, "dm1")].undo) == 1
+        assert len(um._stacks[(campaign_id, actor)].undo) == 1
 
         # el undo broadcastea la inversa como UN op "batch"
         dm.send_json({"type": "undo"})
@@ -245,7 +245,7 @@ def test_batch_broadcasts_as_single_op(ws_client, ws_campaign):
 
 def test_batch_invalid_sends_error_and_applies_nothing(ws_client, ws_campaign):
     with _connect_dm(ws_client, ws_campaign) as dm:
-        dm.receive_json()  # snapshot
+        actor = dm.receive_json()["you"]["objectOwnerId"]
         dm.receive_json()  # tunnel.url
         dm.receive_json()  # presence
 
@@ -258,7 +258,7 @@ def test_batch_invalid_sends_error_and_applies_nothing(ws_client, ws_campaign):
         assert msg["opId"] == "nb"
         assert "ok1" not in state.objects
         campaign_id = next(iter(state.campaigns))
-        assert (campaign_id, "dm1") not in um._stacks
+        assert (campaign_id, actor) not in um._stacks
 
 
 def test_payload_over_256kb_rejected(ws_client, ws_campaign):

@@ -35,6 +35,12 @@ def _drain_until(sock, msg_type):
 
 
 def test_scene_create_rename_setgrid_setbackground(client, campaign):
+    from app import db
+
+    campaign_id = next(iter(state.campaigns))
+    state.assets["bg1"] = db.Asset(id="bg1", campaign_id=campaign_id, kind="map", filename="map.webp")
+    state.assets["bg2"] = db.Asset(id="bg2", campaign_id="otra", kind="map", filename="otra.webp")
+    state.assets["token1"] = db.Asset(id="token1", campaign_id=campaign_id, kind="token", filename="token.webp")
     with client.websocket_connect(
         f"/ws/{campaign['dm_token']}?name=DM&clientId=dm1"
     ) as dm:
@@ -67,6 +73,15 @@ def test_scene_create_rename_setgrid_setbackground(client, campaign):
         )
         msg = _drain_until(dm, "scene.update")
         assert msg["scene"]["backgroundAssetId"] == "bg1"
+        for invalid in ("bg2", "token1", "ausente"):
+            dm.send_json({"type": "scene.setBackground", "payload": {"assetId": invalid}})
+            assert "campaña" in _drain_until(dm, "error")["reason"]
+            assert state.scenes[msg["scene"]["id"]].background_asset_id == "bg1"
+        dm.send_json({"type": "scene.setBackground", "payload": {"assetId": None}})
+        assert _drain_until(dm, "scene.update")["scene"]["backgroundAssetId"] is None
+        dm.send_json({"type": "scene.create", "payload": {"id": "s2", "name": "Otra"}})
+        assert "en uso" in _drain_until(dm, "error")["reason"]
+        assert state.scenes["s2"].name == "Cueva"
 
 
 def test_map_links_and_transform_survive_updates_and_reconnect(client, campaign):
@@ -161,6 +176,75 @@ def test_scene_switch_sends_fresh_snapshot_to_all(client, campaign):
             snap_back = _drain_until(dm, "scene.snapshot")
             assert snap_back["scene"]["id"] == scene1
             assert [o["id"] for o in snap_back["objects"]] == ["tok-esc1"]
+
+
+def test_delegated_invite_camera_and_navigation_live(client, campaign, monkeypatch, tmp_path):
+    from app import config, permissions
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    campaign_id = next(iter(state.campaigns))
+    cookie = "delegated-player-browser"
+    member = permissions.member_id(campaign_id, cookie)
+    permissions.set_grants(campaign_id, member, "Ana", ["navigate", "camera", "invite"])
+    state.tunnel_url = "https://example.invalid"
+    with client.websocket_connect(f"/ws/{campaign['dm_token']}?clientId=dm") as dm:
+        _drain_until(dm, "scene.snapshot")
+        dm.send_json({"type": "scene.create", "payload": {"id": "esc2"}})
+        _drain_until(dm, "scene.update")
+        with client.websocket_connect(f"/ws/{campaign['player_token']}?clientId=ana",
+                                      headers={"cookie": f"{permissions.COOKIE_NAME}={cookie}"}) as player:
+            _drain_until(player, "scene.snapshot")
+            assert _drain_until(player, "tunnel.url")["url"].endswith("/j/" + campaign["player_token"])
+            player.send_json({"type": "camera.sync", "payload": {"x": 5, "y": 4, "scale": 1.5}})
+            assert _drain_until(dm, "camera")["scale"] == 1.5
+            player.send_json({"type": "scene.switch", "payload": {"sceneId": "esc2"}})
+            assert _drain_until(dm, "scene.snapshot")["scene"]["id"] == "esc2"
+            _drain_until(player, "scene.snapshot")
+            permissions.set_grants(campaign_id, member, "Ana", [])
+            player.send_json({"type": "camera.sync", "opId": "cam", "payload": {"x": 4}})
+            assert _drain_until(player, "error")["opId"] == "cam"
+            player.send_json({"type": "scene.switch", "opId": "nav", "payload": {"sceneId": "esc2"}})
+            assert _drain_until(player, "error")["opId"] == "nav"
+
+
+@pytest.mark.parametrize("owner_role", ["dm", "player"])
+def test_object_ownership_and_undo_are_independent_of_presence_id(client, campaign, owner_role):
+    from app import ops, permissions
+
+    owner_cookie = { "cookie": f"{permissions.COOKIE_NAME}=first-browser" }
+    # Mismo navegador con otro rol, o mismo rol en otro navegador.
+    second_cookie = owner_cookie if owner_role == "dm" else {"cookie": f"{permissions.COOKIE_NAME}=second-browser"}
+    url = f"/ws/{campaign[owner_role + '_token']}?clientId=shared-name"
+    with client.websocket_connect(url, headers=owner_cookie) as writer:
+        original = _drain_until(writer, "scene.snapshot")
+        owner = original["you"]["objectOwnerId"]
+        writer.send_json({"type": "draw.add", "opId": "new", "payload": {"id": "wall", "data": {"x": 2}}})
+        created = _drain_until(writer, "op")["op"]
+        assert created["objectOwnerId"] == owner == state.objects["wall"].owner
+        assert created["clientId"] == "shared-name"
+        with client.websocket_connect(f"/ws/{campaign['player_token']}?clientId=shared-name",
+                                      headers=second_cookie) as reader:
+            other = _drain_until(reader, "scene.snapshot")
+            assert other["you"]["objectOwnerId"] != owner
+            assert other["objects"][0]["owner"] == owner
+            reader.send_json({"type": "draw.remove", "opId": "foreign", "payload": {"id": "wall"}})
+            assert _drain_until(reader, "error")["opId"] == "foreign"
+            reader.send_json({"type": "undo"})
+            reader.send_json({"type": "heartbeat"})
+            _drain_until(reader, "heartbeat")
+            assert state.objects["wall"].owner == owner
+
+    # Un cliente antiguo podía dejar el clientId directamente en la columna.
+    scene = state.scenes[original["scene"]["id"]]
+    ops.apply(state, scene, "shared-name", "draw.add", {"id": "legacy"})
+    with client.websocket_connect(url, headers=owner_cookie) as writer:
+        again = _drain_until(writer, "scene.snapshot")
+        assert again["you"]["objectOwnerId"] == owner
+        assert next(o for o in again["objects"] if o["id"] == "wall")["owner"] == "shared-name"
+        writer.send_json({"type": "undo"})
+        assert _drain_until(writer, "op")["op"]["payload"]["id"] == "wall"
+        writer.send_json({"type": "draw.remove", "opId": "old", "payload": {"id": "legacy"}})
+        assert _drain_until(writer, "op")["op"]["opId"] == "old"
 
 
 def test_ops_after_switch_apply_to_new_scene(client, campaign):
