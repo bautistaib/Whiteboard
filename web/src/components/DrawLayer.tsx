@@ -2,7 +2,8 @@ import type Konva from "konva";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Arrow, Circle, Ellipse, Group, Image as KImage, Layer, Line, Rect, Shape, Text } from "react-konva";
 import { dashPattern, withAlpha } from "../draw/style";
-import { sortedObjects, useStore, type Role, type SceneObj } from "../store";
+import { sortedObjects, useStore, type SceneObj } from "../store";
+import { canModifyObject, useCanModify } from "../objectAccess";
 import { sendThrottled, wsClient } from "../ws";
 import { prefixOf } from "../pages/BoardPage";
 import { eraseJustDragged } from "./eraseFlag";
@@ -187,25 +188,6 @@ export default function DrawLayer({
   );
 }
 
-export function canModifyObject(
-  obj: SceneObj,
-  role: Role,
-  clientId: string,
-  playersMoveAny: boolean,
-): boolean {
-  if (role === "dm") return true;
-  if (obj.owner === clientId) return true;
-  if (obj.type === "token" && playersMoveAny) return true;
-  return false;
-}
-
-export function useCanModify(obj: SceneObj): boolean {
-  const role = useStore((s) => s.role);
-  const clientId = useStore((s) => s.clientId);
-  const playersMoveAny = useStore((s) => s.grid.playersMoveAny);
-  return canModifyObject(obj, role, clientId, playersMoveAny);
-}
-
 /**
  * Handlers comunes de objetos dibujables (path/shape/text/aoe).
  * `groupStart` (compartido por capa) habilita el movimiento en grupo:
@@ -251,7 +233,7 @@ export function useObjectHandlers(
     if (st.selection.length <= 1 || !st.selection.includes(obj.id)) return;
     for (const id of st.selection) {
       const o = st.objects[id];
-      if (o && o.type !== "token" && canModifyObject(o, st.role, st.clientId, st.grid.playersMoveAny)) {
+      if (o && o.type !== "token" && canModifyObject(o, st)) {
         groupStart.current[id] = { x: o.data.x ?? 0, y: o.data.y ?? 0 };
       }
     }
@@ -264,11 +246,11 @@ export function useObjectHandlers(
     if (!start) return false;
     const delta = { x: leaderPos.x - start.x, y: leaderPos.y - start.y };
     for (const [id, s] of Object.entries(group)) {
+      const o = useStore.getState().objects[id];
+      if (!o || !canModifyObject(o)) continue;
       const nx = s.x + delta.x;
       const ny = s.y + delta.y;
       updateObjectLocal(id, { x: nx, y: ny });
-      const o = useStore.getState().objects[id];
-      if (!o) continue;
       const payload = { id, patch: { x: nx, y: ny } };
       const op = `${prefixOf(o.type)}.update`;
       if (final) wsClient.send(op, payload);
@@ -279,6 +261,7 @@ export function useObjectHandlers(
   };
 
   const onDragMove = (e: Konva.KonvaEventObject<DragEvent>) => {
+    if (!canModifyObject(obj)) return;
     const pos = e.target.position();
     if (moveGroup(pos, false)) return;
     updateObjectLocal(obj.id, { x: pos.x, y: pos.y });
@@ -294,6 +277,7 @@ export function useObjectHandlers(
   };
 
   const onDragEnd = (e: Konva.KonvaEventObject<DragEvent>) => {
+    if (!canModifyObject(obj)) return;
     const pos = e.target.position();
     if (moveGroup(pos, true)) return;
     updateObjectLocal(obj.id, { x: pos.x, y: pos.y });

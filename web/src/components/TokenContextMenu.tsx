@@ -1,7 +1,8 @@
 import type Konva from "konva";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { uploadImage } from "../api";
 import { BADGE_PRESETS, useStore } from "../store";
+import { canModifyObject, useCanModify } from "../objectAccess";
 import { wsClient } from "../ws";
 import { prefixOf, duplicateTokens } from "../pages/BoardPage";
 import { getNode } from "./nodeRegistry";
@@ -25,15 +26,21 @@ export default function TokenContextMenu() {
   const objects = useStore((s) => s.objects);
   const library = useStore((s) => s.library);
   const token = useStore((s) => s.token);
-  const name = useStore((s) => s.name);
   const setContextMenu = useStore((s) => s.setContextMenu);
   const [showVariants, setShowVariants] = useState(false);
   const [showBadges, setShowBadges] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  if (!menu) return null;
-  const obj = objects[menu.objId];
-  if (!obj) return null;
+  const obj = menu ? objects[menu.objId] : undefined;
+  const allowed = useCanModify(obj);
+  useEffect(() => {
+    if (menu && !allowed) setContextMenu(null);
+    if (!menu || !allowed) {
+      setShowVariants(false);
+      setShowBadges(false);
+    }
+  }, [menu, allowed, setContextMenu]);
+  if (!menu || !obj || !allowed) return null;
   const d = obj.data;
   const close = () => {
     setContextMenu(null);
@@ -54,7 +61,8 @@ export default function TokenContextMenu() {
     if (busy) return;
     // convertir la selección entera (varios trazos) en un solo token
     const st = useStore.getState();
-    const ids = st.selection.length > 1 ? st.selection : [obj.id];
+    const ids = (st.selection.length > 1 ? st.selection : [obj.id])
+      .filter((id) => canModifyObject(st.objects[id], st));
     const nodes = ids.map((id) => getNode(id)).filter(Boolean) as Konva.Node[];
     if (!nodes.length) return;
     setBusy(true);
@@ -90,6 +98,8 @@ export default function TokenContextMenu() {
         name: tokenName,
         filename: "dibujo.png",
       });
+      const current = useStore.getState();
+      if (current.sceneId !== st.sceneId || !ids.every((id) => canModifyObject(current.objects[id], current))) return;
       wsClient.send("token.add", {
         id: crypto.randomUUID(),
         data: {
@@ -119,7 +129,7 @@ export default function TokenContextMenu() {
   // cantidad de objetos fusionables en la selección (para mostrar "Fusionar selección")
   const mergeableCount = useStore.getState().selection.filter((id) => {
     const o = objects[id];
-    return o && MERGEABLE.has(o.type);
+    return o && MERGEABLE.has(o.type) && canModifyObject(o);
   }).length;
 
   /** Fusiona la selección en un objeto `group` con parts relativas a su origen. */
@@ -127,7 +137,7 @@ export default function TokenContextMenu() {
     const st = useStore.getState();
     const ids = st.selection.filter((id) => {
       const o = st.objects[id];
-      return o && MERGEABLE.has(o.type);
+      return o && MERGEABLE.has(o.type) && canModifyObject(o, st);
     });
     if (ids.length < 2) return;
     // orden por z: las partes conservan el apilado original

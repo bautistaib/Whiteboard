@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { saveSettings } from "../api";
-import { useStore } from "../store";
+import { hasPermission, useStore } from "../store";
 import { wsClient } from "../ws";
 import { defaultBackgroundTransform, type BackgroundTransform, type GridConfig } from "../grid";
 
 type GridPatch = Omit<Partial<GridConfig>, "backgroundTransform"> & { backgroundTransform?: Partial<BackgroundTransform> };
 
-/** Panel de grilla y calibración (solo DM): sliders con preview en vivo. */
+/** Panel de grilla y calibración, con preview en vivo. */
 export default function CalibrationPanel({ onClose }: { onClose: () => void }) {
   const grid = useStore((s) => s.grid);
   const sceneId = useStore((s) => s.sceneId);
+  const isDm = useStore((s) => s.role === "dm");
+  const token = useStore((s) => s.token);
   const hasMap = useStore((s) => !!s.backgroundAssetId);
   const backgroundUnlocked = useStore((s) => s.backgroundUnlocked);
   const setBackgroundUnlocked = useStore((s) => s.setBackgroundUnlocked);
@@ -22,7 +24,9 @@ export default function CalibrationPanel({ onClose }: { onClose: () => void }) {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
     if (Object.keys(pending.current).length) {
-      wsClient.send("scene.setGrid", { sceneId, patch: pending.current });
+      if (hasPermission(useStore.getState(), "maps")) {
+        wsClient.send("scene.setGrid", { sceneId, patch: pending.current });
+      }
       pending.current = {};
     }
   };
@@ -71,14 +75,14 @@ export default function CalibrationPanel({ onClose }: { onClose: () => void }) {
         <input type="checkbox" checked={grid.snap} onChange={(e) => send({ snap: e.target.checked })} />
         Snap-to-grid
       </label>
-      <label>
+      {isDm && <label>
         <input
           type="checkbox"
           checked={grid.playersMoveAny}
           onChange={(e) => send({ playersMoveAny: e.target.checked })}
         />
         Jugadores mueven cualquier token
-      </label>
+      </label>}
       <label>
         Tamaño de celda: {Math.round(grid.cellSize)} px
         <input
@@ -165,23 +169,25 @@ export default function CalibrationPanel({ onClose }: { onClose: () => void }) {
           onChange={(e) => send({ backgroundColor: e.target.value })}
         />
       </label>
-      <button
-        className="full"
-        onClick={async () => {
-          try {
-            await saveSettings(grid);
-            setSaved(true);
-            setTimeout(() => setSaved(false), 1500);
-          } catch {
-            /* ignore */
-          }
-        }}
-      >
-        {saved ? "¡Guardado!" : "Guardar como predeterminado"}
-      </button>
-      <p className="muted small">
-        Las nuevas campañas y escenas arrancan con esta config.
-      </p>
+      {isDm && (
+        <>
+          <button
+            className="full"
+            onClick={async () => {
+              try {
+                await saveSettings(grid, token);
+                setSaved(true);
+                setTimeout(() => setSaved(false), 1500);
+              } catch {
+                /* ignore */
+              }
+            }}
+          >
+            {saved ? "¡Guardado!" : "Guardar como predeterminado"}
+          </button>
+          <p className="muted small">Las nuevas campañas y escenas arrancan con esta config.</p>
+        </>
+      )}
     </div>
   );
 }

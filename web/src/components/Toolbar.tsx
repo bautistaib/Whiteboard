@@ -1,6 +1,6 @@
 import type Konva from "konva";
-import { useState } from "react";
-import { useStore, type Tool } from "../store";
+import { useEffect, useState } from "react";
+import { hasPermission, useStore, type Tool } from "../store";
 import { wsClient } from "../ws";
 import CalibrationPanel from "./CalibrationPanel";
 import { getNode } from "./nodeRegistry";
@@ -29,6 +29,7 @@ export default function Toolbar() {
   const tool = useStore((s) => s.tool);
   const setTool = useStore((s) => s.setTool);
   const role = useStore((s) => s.role);
+  const editMaps = useStore((s) => hasPermission(s, "maps"));
   const followDm = useStore((s) => s.followDm);
   const setFollowDm = useStore((s) => s.setFollowDm);
   const toolOptionsOpen = useStore((s) => s.toolOptionsOpen);
@@ -36,6 +37,9 @@ export default function Toolbar() {
   const advancedMode = useStore((s) => s.advancedMode);
   const setAdvancedMode = useStore((s) => s.setAdvancedMode);
   const [showGrid, setShowGrid] = useState(false);
+  useEffect(() => {
+    if (!editMaps) setShowGrid(false);
+  }, [editMaps]);
 
   const hasOptions = TOOLS_WITH_OPTIONS.includes(tool);
 
@@ -84,7 +88,7 @@ export default function Toolbar() {
         📷
       </button>
       <div className="tool-sep" />
-      {role === "dm" && (
+      {editMaps && (
         <button
           className={`tool ${showGrid ? "active" : ""}`}
           title="Grilla y calibración"
@@ -96,13 +100,13 @@ export default function Toolbar() {
       {role === "player" && (
         <button
           className={`tool ${followDm ? "active" : ""}`}
-          title="Seguir al DM (se apaga si movés la cámara)"
+          title="Seguir la cámara de la mesa (se apaga si movés la cámara)"
           onClick={() => setFollowDm(!followDm)}
         >
           👁
         </button>
       )}
-      {showGrid && role === "dm" && <CalibrationPanel onClose={() => setShowGrid(false)} />}
+      {showGrid && editMaps && <CalibrationPanel onClose={() => setShowGrid(false)} />}
       <ToolOptionsPanel />
     </div>
   );

@@ -30,9 +30,9 @@ export async function listCampaigns(): Promise<CampaignSummary[]> {
   return resp.json();
 }
 
-/** Borra una campaña entera (su token de DM va en el path). */
-export async function deleteCampaign(dmToken: string): Promise<void> {
-  const resp = await fetch(`/api/campaigns/${dmToken}`, { method: "DELETE" });
+/** Borra esta campaña si el navegador tiene el permiso correspondiente. */
+export async function deleteCampaign(token: string): Promise<void> {
+  const resp = await fetch(`/api/campaigns/${token}`, { method: "DELETE" });
   if (!resp.ok) throw new Error("no se pudo borrar la campaña");
 }
 
@@ -42,11 +42,11 @@ export async function getSettings(): Promise<{ defaultGrid: Record<string, any> 
   return resp.json();
 }
 
-export async function saveSettings(defaultGrid: Record<string, any>): Promise<void> {
+export async function saveSettings(defaultGrid: Record<string, any>, dm: string): Promise<void> {
   const resp = await fetch("/api/settings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ defaultGrid }),
+    body: JSON.stringify({ defaultGrid, dm }),
   });
   if (!resp.ok) throw new Error("no se pudo guardar la configuración");
 }
@@ -100,9 +100,8 @@ export async function addVariant(
   if (!resp.ok) throw new Error("no se pudo agregar la variante");
 }
 
-export async function deleteAsset(token: string, assetId: string, name: string): Promise<void> {
-  const params = new URLSearchParams({ name });
-  const resp = await fetch(`/api/assets/${token}/${assetId}?${params}`, { method: "DELETE" });
+export async function deleteAsset(token: string, assetId: string): Promise<void> {
+  const resp = await fetch(`/api/assets/${token}/${assetId}`, { method: "DELETE" });
   if (!resp.ok) throw new Error("no se pudo borrar el asset");
 }
 

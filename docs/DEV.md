@@ -96,7 +96,7 @@ El DM gestiona las escenas con `scene.switch/create/rename/delete/setGrid/setBac
 
 Meta: `undo` / `redo`.
 
-Efímeras (no persisten, no entran al undo): `cursor.move`, `ping`, `camera.sync` (solo DM, relay a seguidores), `presence.rename`, `presence.visibility`, `heartbeat`, `dice.roll`.
+Efímeras (no persisten, no entran al undo): `cursor.move`, `ping`, `camera.sync` (DM o permiso `camera`, relay a seguidores), `presence.rename`, `presence.visibility`, `heartbeat`, `dice.roll`.
 
 Cada WebSocket informa si su pestaña está visible al conectar y en cada `visibilitychange`. El snapshot y los mensajes `presence` agrupan conexiones por `clientId` de la campaña. El campo `visibleTabs` cuenta las pestañas visibles de ese participante.
 
@@ -117,9 +117,11 @@ Cada WebSocket informa si su pestaña está visible al conectar y en cada `visib
 
 ### Permisos
 
-- **DM**: todo.
-- **Jugador**: dibuja, crea tokens, sube a la biblioteca. Mueve/modifica **sus** objetos; tokens ajenos solo si la escena tiene `playersMoveAny` (toggle del DM en la config de grilla). Borra solo objetos propios. No toca escenas ni la cámara de otros.
-- La validación está en `ops.validate()`; el cliente además oculta/deshabilita lo prohibido, pero el server es la autoridad.
+- El token determina el rol base. Los jugadores pueden dibujar, crear tokens, subir imágenes y editar sus objetos. La regla `playersMoveAny` permite editar tokens de otros y la controla el DM.
+- `permissions.py` resuelve los permisos efectivos para REST y WebSocket usando la campaña y una cookie HttpOnly persistente. El DM concede o quita un permiso con `permissions.set` y el servidor confirma mediante `permissions.update`. El snapshot incluye los permisos propios. Solo el DM recibe la lista de participantes administrables, incluidos quienes tienen permisos y ya se desconectaron.
+- Los permisos se guardan en `DATA_DIR/permissions/<campaign_id>.json` por reemplazo atómico. Se aplican al volver a conectar desde el mismo navegador y dominio. La validación de operaciones, batches y undo/redo usa los permisos vigentes.
+- `scenes` permite crear, renombrar y borrar escenas. `navigate` cambia la escena activa. `maps` habilita mapas, marcadores y grilla. `objects` habilita la edición de objetos ajenos. `library` permite borrar recursos ajenos, `camera` transmitir la vista, `invite` obtener el enlace de jugador y `deleteCampaign` eliminar esa campaña. Para guardar la grilla predeterminada de la instalación se requiere un token de DM.
+- Los nuevos assets guardan el identificador del navegador y el nombre visible en la columna existente `uploaded_by`. Los assets antiguos conservan su nombre y su borrado requiere DM o `library`. Los objetos nuevos y las pilas de undo usan una identidad de navegador por campaña y rol. Los objetos históricos siguen reconociendo su `clientId` original.
 
 ### Heurísticas para features de dibujo (leer antes de agregar herramientas)
 
@@ -151,7 +153,8 @@ Cada WebSocket informa si su pestaña está visible al conectar y en cada `visib
 ### Undo por usuario
 
 - `ops.compute_inverse()` genera la inversa **antes** de aplicar: crear→borrar, borrar→recrear con snapshot, mover→mover de vuelta, editar→`restore` con snapshot completo previo.
-- Pila por `(campaign_id, client_id)`, cap 50, en `undo.py`.
+- Cada pila agrupa hasta 50 inversas por campaña, navegador y rol. El servidor deriva `objectOwnerId` de la cookie HttpOnly, asigna ese dueño a las altas y lo comunica en el snapshot y las operaciones. La presencia sigue usando `clientId`. Los objetos anteriores conservan su dueño histórico por `clientId`. Una conexión directa al WebSocket recibe la cookie en el handshake si todavía le falta.
+- Deshacer y rehacer verifican los permisos actuales también en cada paso de un lote. Restaurar un borrado conserva el dueño original. Si un paso del lote perdió permiso, se revierte el lote completo.
 - Ctrl+Z aplica la inversa como **op nueva broadcasteada** (no es rollback global).
 - Conflictos (semántica deliberadamente simple): objeto ausente → se descarta esa inversa y se sigue con la anterior; otro lo modificó después → la inversa pisa (last-writer-wins). Las descartadas se loguean.
 - Una op nueva vacía la pila de redo.
@@ -169,7 +172,7 @@ Interfaz idéntica en server (`app/grid.py`) y cliente (`web/src/grid/`): `cellO
 - `POST /api/campaigns` — crea campaña. Libre para tráfico local o con `dm` (token de DM de una campaña existente) en el body.
 - `GET /api/campaigns?dm=<token>` — lista con links de DM/jugador. Misma regla.
 - **Regla de acceso local-vs-túnel**: `_can_manage_campaigns` permite si el request es local **o** trae token de DM válido. "Local" = sin headers `Cf-Connecting-Ip`/`Cf-Ray`: el edge de Cloudflare siempre los agrega (y pisa los del cliente) en el tráfico del túnel, así que su ausencia garantiza conexión directa (el DM en su PC, o su LAN). La IP origen no discrimina: cloudflared conecta desde 127.0.0.1 igual que un navegador local. Así la home del DM siempre funciona en su máquina aunque no tenga el token guardado, y un jugador que abra la home por el túnel recibe 403. La web además guarda el token de DM en `localStorage` (`ttrpg:dmToken`) al entrar como DM, por si el DM entra por el link público.
-- `DELETE /api/campaigns/<dm_token>` — borra la campaña en cascada (escenas, objetos, personajes/variantes, assets **y sus archivos**, tokens de acceso, pilas de undo) y cierra la sala (WS `4409`). Solo con el token de DM de esa campaña.
+- `DELETE /api/campaigns/<token>` borra la campaña en cascada, quita sus permisos y cierra la sala (WS `4409`). Requiere DM o `deleteCampaign` en esa campaña.
 
 ### Uploads
 
@@ -179,7 +182,7 @@ Interfaz idéntica en server (`app/grid.py`) y cliente (`web/src/grid/`): `cellO
 
 - `cloudflared` va en la imagen Docker; el backend lo lanza al arrancar (`cloudflared tunnel --url http://localhost:8000 --no-autoupdate`).
 - `tunnel.py` lee stdout línea por línea y parsea `https://[a-z0-9-]+\.trycloudflare\.com`. Si el proceso muere, se relanza (backoff de 5 s); un error nunca tumba la app.
-- Al DM conectado le llega `tunnel.url` con el **link de jugador completo** (`<url>/j/<player_token>`) para el banner.
+- El DM y los participantes con `invite` reciben `tunnel.url` con el enlace de jugador completo para el banner.
 - `TUNNEL=off` lo desactiva (desarrollo).
 
 ## Desarrollo local
@@ -223,7 +226,8 @@ Cobertura de tests actual:
 | Undo | `test_undo.py` | ediciones intercaladas de 2 usuarios, undo de borrado (recrear), undo de movido-y-borrado (descartar y seguir), redo, invalidación de redo, LWW, pilas por usuario |
 | REST/WS | `test_api.py` | crear campaña (bootstrap libre, siguientes exigen DM), listar campañas (gate DM), borrado de campaña (cascada completa + archivos + undo + cierre de sala), resolución de tokens, WS inválido, snapshot, broadcast (incluye emisor, seq), reconexión con resync, op rechazada, undo por WS, uploads (WebP, downscale 512/4096, >10 MB, imagen inválida), **round-trip de persistencia** (flush → estado fresco idéntico) |
 | Escenas | `test_ws_scenes.py` | create/rename/delete/setGrid/setBackground, switch con snapshot fresco a todos, **ops post-switch aplican sobre la escena nueva** (regresión: escena stale), switch a escena inexistente (error limpio), objetos por escena, duplicate→`token.add`, setVariant (swap de asset/tamaño) |
-| Biblioteca | `test_library.py` | personaje+variante automáticos, variante en personaje existente, permisos de borrado, cascada (variantes + personaje vacío), borrado de archivo, path traversal, `/api/tunnel` solo DM |
+| Biblioteca y acceso REST | `test_library.py` | variantes, permisos y revocación en subidas y borrados, cascada y retirada de fondos, limpieza de archivos en uso y acceso al enlace de invitación |
+| Permisos delegados | `test_permissions.py` | alta y revocación en vivo, aislamiento entre navegadores y campañas, reconexión, gestión de jugadores desconectados, reinicio y fallo de escritura |
 | Túnel/flush | `test_tunnel.py` | regex de URL sobre salida real de cloudflared, falsos positivos, flush solo-dirty, add+delete en la misma ventana |
 | Dados | `test_dice.py` | parser, modificadores, conservar mayores/menores y empates, límites y fórmulas inválidas antes de generar azar; broadcast idéntico y orden compartido entre jugadores simultáneos, colores autoritativos distintos y estables por participante, reloj del servidor, identidad autoritativa, reconexión/cambio de escena, historial acotado, deduplicación, aislamiento por campaña, errores recuperables y ausencia de efectos en persistencia/undo/redo |
 | Dados 3D (frontend) | `web/src/dice3d/*.test.ts` | descomposición de d100, descartados y dados especiales, trayectorias reproducibles, reposo sin saltos, animaciones simultáneas sin retrasos/reinicios y con vencimiento independiente, límite de vistas, snapshots sin replay, deduplicación del store, caras y aristas de cada poliedro, planitud, UVs y orientación final de todas las caras |

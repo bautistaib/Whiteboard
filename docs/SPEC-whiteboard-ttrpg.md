@@ -9,6 +9,8 @@ Whiteboard colaborativo en tiempo real para sesiones de TTRPG por Discord, self-
 - **DM (host):** crea campañas y escenas, edita todo, mueve cualquier objeto, gestiona la biblioteca de assets.
 - **Jugador (3–6 por sesión):** dibuja, mueve tokens (los propios siempre; opcionalmente cualquiera — configurable por el DM), sube imágenes a la biblioteca.
 
+El DM puede delegar permisos individuales por campaña desde el tablero. Cambiar la escena activa, administrar escenas, configurar mapas y grilla, editar objetos ajenos, administrar recursos de biblioteca, transmitir la cámara, compartir el enlace público y borrar la campaña se conceden por separado. Los cambios se aplican en vivo y se guardan para el navegador del jugador. El DM puede revocar permisos a participantes desconectados. La administración de permisos, la regla general de movimiento de tokens y la configuración de la instalación corresponden al DM.
+
 ## Features del MVP
 
 ### 1. Campañas y escenas persistentes

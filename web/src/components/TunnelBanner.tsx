@@ -1,15 +1,15 @@
 import { useState } from "react";
-import { useStore } from "../store";
+import { hasPermission, useStore } from "../store";
 
 /** Banner para el DM con el link público del túnel de Cloudflare. */
 export default function TunnelBanner() {
-  const role = useStore((s) => s.role);
+  const invite = useStore((s) => hasPermission(s, "invite"));
   const tunnelUrl = useStore((s) => s.tunnelUrl);
   const open = useStore((s) => s.tunnelBannerOpen);
   const setOpen = useStore((s) => s.setTunnelBannerOpen);
   const [copied, setCopied] = useState(false);
 
-  if (role !== "dm" || !tunnelUrl || !open) return null;
+  if (!invite || !tunnelUrl || !open) return null;
 
   return (
     <div className="tunnel-banner">

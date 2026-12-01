@@ -1,0 +1,112 @@
+.permission-trigger, .permission-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.permission-lock {
+  position: relative;
+  width: 12px;
+  height: 10px;
+  margin-top: 4px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+}
+.permission-lock::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: -7px;
+  width: 5px;
+  height: 6px;
+  border: 1.5px solid currentColor;
+  border-bottom: 0;
+  border-radius: 5px 5px 0 0;
+}
+.permissions-dialog {
+  width: min(740px, calc(100% - 24px));
+  max-height: min(82dvh, 760px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 24px 90px var(--shadow);
+}
+.permissions-dialog::backdrop { background: rgb(10 13 22 / 62%); }
+.permissions-shell { display: flex; flex-direction: column; max-height: inherit; }
+.permissions-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--border);
+}
+.permission-emblem {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 11px;
+  color: var(--link);
+  background: var(--accent-soft);
+}
+.permissions-header h2, .permissions-dialog h3, .permissions-dialog p { margin: 0; }
+.permissions-header h2 { font-size: 21px; letter-spacing: -.035em; }
+.permissions-header p, .permission-hint, .permissions-empty p, .permission-row small {
+  color: var(--muted); font-size: 13px; line-height: 1.45;
+}
+.permissions-close { align-self: flex-start; margin-left: auto; padding: 0 8px; font-size: 21px; }
+.permissions-body { display: grid; grid-template-columns: minmax(150px, 27%) 1fr; min-height: 0; }
+.permissions-body.personal { display: block; overflow-y: auto; }
+.permission-members { background: var(--surface-2); padding: 18px 9px; overflow-y: auto; border-right: 1px solid var(--border); }
+.permission-members h3 { font-size: 13px; margin: 0 8px 12px; }
+.permission-members h3 span, .permission-section-title > span { color: var(--muted); font-weight: normal; font-size: 12px; }
+.permission-members h3 span { margin-left: 4px; }
+.permission-member {
+  display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+  padding: 9px 8px; background: transparent; border: 1px solid transparent;
+}
+.permission-member[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.permission-avatar {
+  display: grid; place-items: center; flex: 0 0 30px; height: 30px; border-radius: 50%;
+  background: var(--surface); color: var(--link); font-size: 14px; font-weight: 650;
+}
+.permission-person { min-width: 0; }
+.permission-person b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.permission-person small { display: flex; align-items: center; gap: 5px; margin-top: 3px; color: var(--muted); font-size: 11px; }
+.permission-person i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.permission-person i.online { background: var(--ok); }
+.permission-controls { min-height: 0; overflow: auto; padding: 20px 24px; }
+.permission-section-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.permission-section-title h3, .permissions-empty h3 { font-size: 17px; overflow-wrap: anywhere; }
+.permission-section-title > span { white-space: nowrap; }
+.permissions-dialog .permission-hint { margin: 4px 0 14px; }
+.permission-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 11px 0; border-top: 1px solid var(--border);
+}
+.permission-row label { font-size: 14px; font-weight: 600; }
+.permission-row small { display: block; margin-top: 2px; font-size: 12px; }
+.permission-row.sensitive label { color: var(--danger); }
+.permission-switch {
+  position: relative; appearance: none; flex: 0 0 36px; width: 36px; height: 21px;
+  margin: 0; padding: 0; cursor: pointer; background: var(--btn); border-radius: 20px;
+}
+.permission-switch::after {
+  content: ""; position: absolute; width: 13px; height: 13px; left: 3px; top: 3px;
+  border-radius: 50%; background: var(--muted);
+}
+.permission-switch:checked { background: var(--accent); border-color: var(--accent); }
+.permission-switch:checked::after { transform: translateX(15px); background: white; }
+.permission-switch:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+.permissions-dialog .permissions-empty { padding: 18px 0; color: var(--muted); }
+.permissions-empty p { margin-top: 6px; }
+@media (max-width: 570px) {
+  .permissions-dialog { max-height: 90dvh; }
+  .permissions-body { display: flex; flex-direction: column; }
+  .permissions-header, .permission-controls { padding: 14px 16px; }
+  .permission-members { display: flex; align-items: center; flex: none; gap: 5px; padding: 8px; overflow-x: auto; border: 0; border-bottom: 1px solid var(--border); }
+  .permission-members h3 { margin: 0 4px; }
+  .permission-member { flex: none; width: auto; max-width: 180px; }
+}

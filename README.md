@@ -48,6 +48,14 @@ La primera vez tarda varios minutos (está construyendo el server dentro de Dock
 2. Doble click en `empezar.bat` (tarda 2 segundos, no vuelve a construir nada).
 3. El banner azul muestra el link público del día — **cambia cada vez que se reinicia el server**, así que compartilo de nuevo por Discord.
 
+## Delegar permisos durante la partida
+
+Entrá como DM, abrí **Permisos** en la barra superior y elegí a alguien que haya entrado con el enlace de jugador. Cada interruptor habilita una acción en esta campaña. Por ejemplo, dale **Cambiar de escena** y **Guiar la cámara** a quien va a dirigir una parte de la sesión. El jugador ve las herramientas en el acto y puede consultar **Mis permisos**.
+
+También podés delegar la administración de escenas, mapas y grilla, biblioteca, objetos ajenos e invitaciones. **Borrar esta campaña** es un permiso independiente que permite eliminar todo su contenido. La asignación de permisos y la regla general para mover tokens siguen en manos del DM.
+
+Los permisos se guardan al reiniciar el servidor. Podés quitárselos a alguien incluso mientras está desconectado. El tablero reconoce su navegador mediante una cookie del sitio. Si cambia de navegador, borra las cookies o el túnel genera otro dominio, tendrá que volver a entrar para que le asignes permisos a esa nueva identidad.
+
 ## Actualizar a una versión nueva
 
 Doble click en `actualizar.bat`. Baja los cambios, reconstruye y reinicia el server. **Tus datos no se pierden** (viven en la carpeta `data`).
@@ -88,14 +96,14 @@ Copiá la carpeta `data` (dentro de `Documentos\ttrpg-board`). Ahí está absolu
 | Modo avanzado de dibujo | Botón 🎨 — suma spray (S), balde de pintura (F), estabilizador, presión/velocidad, mezcla y simetría |
 | Cuentagotas | Alt+click con una herramienta de dibujo — copia el color del canvas |
 | Línea recta / forma perfecta | Mantener **Shift** al arrastrar línea/flecha (45°) o rect/circle (cuadrado/círculo) |
-| Rotar/escalar el mapa | Panel de grilla (DM) → "Editar fondo" (desbloqueá, mové/rotá, volvé a bloquear para que no moleste) |
+| Rotar/escalar el mapa | Panel de grilla → "Editar fondo", con el rol DM o el permiso **Editar mapas y grilla** |
 | Multi-selección | Arrastrar un rectángulo o Shift+click |
 | Volver a la escena anterior | Alt + flecha izquierda |
 | Duplicar token | Ctrl+D |
 | Copiar / pegar imágenes y tokens seleccionados | Ctrl+C / Ctrl+V (⌘ en Mac); también pega imágenes o capturas del portapapeles |
 | Exportar lo visible como PNG | Botón 📷 de la barra de herramientas (ideal para el recap en Discord) |
 | Tirar dados | Botón **🎲 Dados** arriba → dado rápido o fórmula + Enter. Esc cierra el panel |
-| Borrar una escena | ✕ en la pestaña de la escena (solo DM, no la activa) |
+| Borrar una escena | ✕ en la pestaña de una escena inactiva, con el rol DM o el permiso **Administrar escenas** |
 | Deshacer / rehacer | Ctrl+Z / Ctrl+Shift+Z |
 | Borrar selección | Supr |
 | Cambiar de herramienta | V/H/P/R/O/L/A/T/E/M |

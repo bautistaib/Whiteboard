@@ -2,6 +2,7 @@
 
 import { useStore } from "./store";
 import type { DiceVisibility } from "./dice";
+import type { Permission } from "./permissions";
 
 function uuid(): string {
   return crypto.randomUUID();
@@ -17,7 +18,8 @@ class WSClient {
   connect(token: string, name: string, clientId: string) {
     this.token = token;
     this.closedByUser = false;
-    useStore.setState({ fatalReason: null, diceRolls: [], diceUnread: 0, dicePendingId: null, diceError: null, diceAnimations: [], serverClockOffsetMs: 0 });
+    useStore.setState({ fatalReason: null, diceRolls: [], diceUnread: 0, dicePendingId: null, diceError: null, diceAnimations: [], serverClockOffsetMs: 0,
+      memberId: null, permissions: [], permissionMembers: [], permissionPending: null, permissionError: null, tunnelUrl: null });
     this.open(name, clientId);
   }
 
@@ -84,6 +86,16 @@ class WSClient {
           break;
         case "presence":
           st.applyPresence(msg.users);
+          if (msg.permissionMembers) useStore.setState({ permissionMembers: msg.permissionMembers });
+          break;
+        case "permissions.update":
+          useStore.setState({
+            permissions: msg.permissions,
+            permissionMembers: msg.permissionMembers ?? [],
+            ...(msg.opId === st.permissionPending && { permissionPending: null, permissionError: null }),
+            ...(st.role === "player" && !msg.permissions.includes("maps") && { backgroundUnlocked: false, placingLinkTo: null }),
+            ...(st.role === "player" && !msg.permissions.includes("invite") && { tunnelUrl: null }),
+          });
           break;
         case "presence.cursor":
           st.applyCursor(msg.clientId, msg.x, msg.y);
@@ -117,6 +129,9 @@ class WSClient {
           st.setTunnelUrl(msg.url);
           break;
         case "error":
+          if (msg.opId && msg.opId === st.permissionPending) {
+            useStore.setState({ permissionPending: null, permissionError: msg.reason });
+          }
           console.warn("op rechazada:", msg.reason);
           break;
         case "heartbeat":
@@ -135,6 +150,8 @@ class WSClient {
       const pendingRoll = useStore.getState().dicePendingId;
       useStore.setState({
         connected: false, snapshotReceived: false, users: [], cursors: {}, dicePendingId: null, diceAnimations: [],
+        memberId: null, permissions: [], permissionMembers: [], permissionPending: null, permissionError: null,
+        tunnelUrl: null, placingLinkTo: null, backgroundUnlocked: false,
         ...(pendingRoll ? { diceError: "Se cortó la conexión. Revisá el historial al reconectar para ver si llegó tu tirada." } : {}),
       });
       // cierres fatales: el server rechazó el link o la campaña dejó de
@@ -169,6 +186,18 @@ class WSClient {
     } else {
       this.queue.push(text);
     }
+  }
+
+  setPermission(memberId: string, permission: Permission, enabled: boolean) {
+    const st = useStore.getState();
+    if (st.role !== "dm" || st.permissionPending) return;
+    if (this.ws?.readyState !== WebSocket.OPEN || !st.snapshotReceived) {
+      useStore.setState({ permissionError: "Esperá a que vuelva la conexión." });
+      return;
+    }
+    const opId = uuid();
+    useStore.setState({ permissionPending: opId, permissionError: null });
+    this.ws.send(JSON.stringify({ type: "permissions.set", opId, payload: { memberId, permission, enabled } }));
   }
 
   /** Las tiradas requieren conexión y nunca se encolan para más tarde. */

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { defaultGridConfig, normalizeGridConfig } from "./grid";
 import type { GridConfig } from "./grid";
+import type { Permission, PermissionMember } from "./permissions";
 import { DICE_HISTORY_LIMIT, type DiceRoll } from "./dice";
 import { addDiceAnimation, type DiceAnimation } from "./dice3d/animation";
 
@@ -120,6 +121,7 @@ export interface AssetInfo {
   filename: string;
   kind: string; // token | map | other
   uploadedBy: string;
+  ownerId?: string | null;
 }
 
 export interface CharacterInfo {
@@ -198,12 +200,26 @@ export const BADGE_PRESETS = [
 
 let pingSeq = 1;
 
+export function hasPermission(state: Pick<BoardState, "role" | "permissions">, key: Permission): boolean {
+  return state.role === "dm" || state.permissions.includes(key);
+}
+
+export function ownsBoardObject(owner: string, state: Pick<BoardState, "objectOwnerId" | "clientId">): boolean {
+  return owner.startsWith("board-v1:") ? owner === state.objectOwnerId : owner === state.clientId;
+}
+
 interface BoardState {
   // sesión
   token: string;
   role: Role;
   name: string;
   clientId: string;
+  memberId: string | null;
+  objectOwnerId: string;
+  permissions: Permission[];
+  permissionMembers: PermissionMember[];
+  permissionPending: string | null;
+  permissionError: string | null;
   campaignName: string;
   connected: boolean;
   snapshotReceived: boolean;
@@ -325,6 +341,12 @@ export const useStore = create<BoardState>((set, get) => ({
   role: "player",
   name: "",
   clientId: "",
+  memberId: null,
+  objectOwnerId: "",
+  permissions: [],
+  permissionMembers: [],
+  permissionPending: null,
+  permissionError: null,
   campaignName: "",
   connected: false,
   snapshotReceived: false,
@@ -383,11 +405,16 @@ export const useStore = create<BoardState>((set, get) => ({
 
   applySnapshot: (msg) => {
     const objects: Record<string, SceneObj> = {};
-    for (const o of msg.objects) objects[o.id] = o;
+    for (const o of msg.objects) objects[o.id] = { ...o, owner: o.objectOwnerId ?? o.owner };
     set({
       snapshotReceived: true,
       connected: true,
       campaignName: msg.campaign.name,
+      permissions: msg.permissions ?? [],
+      permissionMembers: msg.permissionMembers ?? [],
+      memberId: msg.you?.memberId ?? null,
+      objectOwnerId: msg.you?.objectOwnerId ?? "",
+      ...(!hasPermission({ role: get().role, permissions: msg.permissions ?? [] }, "maps") && { backgroundUnlocked: false }),
       sceneId: msg.scene.id,
       sceneName: msg.scene.name,
       grid: normalizeGridConfig(msg.scene.grid),
@@ -411,7 +438,7 @@ export const useStore = create<BoardState>((set, get) => ({
     if (type === "batch") {
       const subs: { type: string; payload: any }[] = payload?.ops ?? [];
       for (const sub of subs) {
-        get().applyServerOp({ ...sub, author: op.author, clientId: op.clientId });
+        get().applyServerOp({ ...sub, author: op.author, clientId: op.clientId, objectOwnerId: op.objectOwnerId, opId: op.opId });
       }
       return;
     }
@@ -433,7 +460,7 @@ export const useStore = create<BoardState>((set, get) => ({
           id: payload.id,
           type: objType,
           z: payload.z_index ?? 0,
-          owner: op.clientId ?? "",
+          owner: (op.opId === null ? payload.owner : undefined) ?? op.objectOwnerId ?? op.clientId ?? "",
           data: payload.data ?? {},
         };
       } else if (action === "remove") {

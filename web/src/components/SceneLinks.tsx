@@ -1,46 +1,55 @@
 import { useState } from "react";
 import { Group, Label, Tag, Text } from "react-konva";
 import type { BackgroundTransform } from "../grid";
-import { useStore } from "../store";
+import { hasPermission, useStore } from "../store";
 import { wsClient } from "../ws";
 import { getNode, registerNode } from "./nodeRegistry";
 
 export function openScene(sceneId: string) {
   const st = useStore.getState();
-  if (st.role !== "dm" || st.sceneId === sceneId) return;
+  if (!hasPermission(st, "navigate") || st.sceneId === sceneId) return;
   st.setPreviousSceneId(st.sceneId);
   wsClient.send("scene.switch", { sceneId });
 }
 
 export function SceneLinkList() {
+  const edit = useStore((s) => hasPermission(s, "maps"));
+  const navigate = useStore((s) => hasPermission(s, "navigate"));
   const scenes = useStore((s) => s.scenes);
   const sceneId = useStore((s) => s.sceneId);
   const links = useStore((s) => s.sceneLinks);
   const placing = useStore((s) => s.placingLinkTo);
   const [chosen, setChosen] = useState("");
   const destinations = scenes.filter((s) => s.id !== sceneId);
+  const marked = destinations.filter((s) => links[s.id]);
   const available = destinations.filter((s) => !links[s.id]);
   const nextId = available.find((s) => s.id === chosen)?.id ?? available[0]?.id;
   const place = (id: string) => {
     useStore.getState().setTool("select");
     useStore.setState({ placingLinkTo: id });
   };
-  if (!destinations.length) return null;
+  if (!destinations.length || (!edit && (!navigate || !marked.length))) return null;
 
   return (
     <section className="scene-links" aria-label="Marcadores de escena">
       <div className="library-section">Marcadores de escena</div>
-      {destinations.filter((s) => links[s.id]).map((s) => (
+      {marked.map((s) => (
         <div className="scene-link-row" key={s.id}>
-          <button className="mini scene-link-name" title={`Abrir ${s.name} para todos`} onClick={() => openScene(s.id)}>{s.name}</button>
-          <button className="mini" aria-label={`Mover marcador de ${s.name}`} title="Mover marcador" onClick={() => place(s.id)}>✥</button>
-          <button className="mini" aria-label={`Quitar marcador de ${s.name}`} title="Quitar marcador" onClick={() => {
-            if (placing === s.id) useStore.setState({ placingLinkTo: null });
-            wsClient.send("scene.removeLink", { sceneId, targetId: s.id });
-          }}>✕</button>
+          {navigate ? (
+            <button className="mini scene-link-name" title={`Abrir ${s.name} para todos`} onClick={() => openScene(s.id)}>{s.name}</button>
+          ) : <span className="scene-link-name">{s.name}</span>}
+          {edit && (
+            <>
+              <button className="mini" aria-label={`Mover marcador de ${s.name}`} title="Mover marcador" onClick={() => place(s.id)}>✥</button>
+              <button className="mini" aria-label={`Quitar marcador de ${s.name}`} title="Quitar marcador" onClick={() => {
+                if (placing === s.id) useStore.setState({ placingLinkTo: null });
+                wsClient.send("scene.removeLink", { sceneId, targetId: s.id });
+              }}>✕</button>
+            </>
+          )}
         </div>
       ))}
-      {placing ? (
+      {edit && (placing ? (
         <p className="muted small" role="status">
           Hacé clic en el mapa para ubicar {scenes.find((s) => s.id === placing)?.name}.{" "}
           <button className="mini" onClick={() => useStore.setState({ placingLinkTo: null })}>Cancelar</button>
@@ -52,7 +61,7 @@ export function SceneLinkList() {
           </select>
           <button className="mini" onClick={() => place(nextId)}>Colocar</button>
         </div>
-      )}
+      ))}
     </section>
   );
 }
@@ -61,7 +70,7 @@ export function SceneLinkPins({ transform }: { transform: BackgroundTransform })
   const links = useStore((s) => s.sceneLinks);
   const scenes = useStore((s) => s.scenes);
   const cameraScale = useStore((s) => s.camera.scale);
-  const enabled = useStore((s) => s.role === "dm" && s.tool === "select" && !s.backgroundUnlocked);
+  const enabled = useStore((s) => hasPermission(s, "navigate") && s.tool === "select" && !s.backgroundUnlocked);
   const iconScale = 1 / (cameraScale * transform.scale);
   return (
     <Group ref={(node) => registerNode("scene-map", node)}
@@ -83,7 +92,7 @@ export function SceneLinkPins({ transform }: { transform: BackgroundTransform })
 }
 
 export function SceneLinkPlacement() {
-  const targetId = useStore((s) => s.placingLinkTo);
+  const targetId = useStore((s) => hasPermission(s, "maps") && s.placingLinkTo);
   const sceneId = useStore((s) => s.sceneId);
   if (!targetId) return null;
   return (

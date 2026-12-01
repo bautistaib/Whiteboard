@@ -4,11 +4,14 @@ import DicePanel from "../components/DicePanel";
 import DiceSoundControl from "../components/DiceSoundControl";
 import DiceOverlay from "../components/DiceOverlay";
 import LibraryPanel from "../components/LibraryPanel";
+import PermissionsPanel from "../components/PermissionsPanel";
 import SceneTabs from "../components/SceneTabs";
 import Toolbar, { TOOLS } from "../components/Toolbar";
 import TunnelBanner from "../components/TunnelBanner";
 import { gridFromConfig } from "../grid";
-import { useStore, type Tool } from "../store";
+import { hasPermission, useStore, type Tool } from "../store";
+import { canModifyObject } from "../objectAccess";
+import { openScene } from "../components/SceneLinks";
 import { getTheme, setTheme, type Theme } from "../theme";
 import { wsClient } from "../ws";
 
@@ -27,6 +30,7 @@ export default function BoardPage() {
   const campaignName = useStore((s) => s.campaignName);
   const role = useStore((s) => s.role);
   const tunnelUrl = useStore((s) => s.tunnelUrl);
+  const invite = useStore((s) => hasPermission(s, "invite"));
   const tunnelBannerOpen = useStore((s) => s.tunnelBannerOpen);
   const setTunnelBannerOpen = useStore((s) => s.setTunnelBannerOpen);
   const users = useStore((s) => s.users);
@@ -61,7 +65,7 @@ export default function BoardPage() {
       } else if (e.key === "Delete" || e.key === "Backspace") {
         for (const id of st.selection) {
           const obj = st.objects[id];
-          if (!obj) continue;
+          if (!canModifyObject(obj, st)) continue;
           wsClient.send(`${prefixOf(obj.type)}.remove`, { id });
         }
         st.setSelection([]);
@@ -70,9 +74,9 @@ export default function BoardPage() {
         st.setTool("pan");
         st.setSelection([]);
         st.setContextMenu(null);
-      } else if (e.altKey && e.key === "ArrowLeft" && st.previousSceneId) {
+      } else if (e.altKey && e.key === "ArrowLeft" && st.previousSceneId && hasPermission(st, "navigate")) {
         e.preventDefault();
-        wsClient.send("scene.switch", { sceneId: st.previousSceneId });
+        openScene(st.previousSceneId);
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
         const t = TOOL_KEYS[e.key.toLowerCase()];
         if (t && (!ADVANCED_TOOLS.has(t) || st.advancedMode)) st.setTool(t);
@@ -133,7 +137,7 @@ export default function BoardPage() {
             </>
           )}
         </div>
-        {role === "dm" && tunnelUrl && !tunnelBannerOpen && (
+        {invite && tunnelUrl && !tunnelBannerOpen && (
           <button className="mini" title="Mostrar el link para compartir" onClick={() => setTunnelBannerOpen(true)}>
             🔗 Link
           </button>
@@ -147,6 +151,7 @@ export default function BoardPage() {
         >
           🎲 Dados{diceUnread > 0 && <span className="dice-unread" aria-label={`${diceUnread} ${diceUnread === 1 ? "tirada nueva" : "tiradas nuevas"}`}>{diceUnread}</span>}
         </button>
+        <PermissionsPanel />
         <DiceSoundControl />
         <ThemeToggle />
         <span className={`conn ${connected ? "ok" : "off"}`}>
@@ -240,7 +245,7 @@ export function duplicateTokens(ids: string[]) {
   );
   for (const id of ids) {
     const obj = objects[id];
-    if (!obj || obj.type !== "token") continue;
+    if (!obj || obj.type !== "token" || !canModifyObject(obj, st)) continue;
     const x = obj.data.x ?? 0;
     const y = obj.data.y ?? 0;
     // buscar la celda libre más cercana (anillos alrededor del token)

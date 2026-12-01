@@ -4,7 +4,7 @@ import { Transformer } from "react-konva";
 import { useStore } from "../store";
 import { sendThrottled, wsClient } from "../ws";
 import { prefixOf } from "../pages/BoardPage";
-import { canModifyObject } from "./DrawLayer";
+import { canModifyObject, useCanModify } from "../objectAccess";
 import { getNode } from "./nodeRegistry";
 
 /** Tipos con transformer (resize + rotación). Los tokens también rotan de a 90° por menú contextual. */
@@ -24,16 +24,14 @@ export default function SelectionTransformer() {
   const tool = useStore((s) => s.tool);
   const selection = useStore((s) => s.selection);
   const obj = useStore((s) => (selection.length === 1 ? s.objects[selection[0]] : undefined));
-  const role = useStore((s) => s.role);
-  const clientId = useStore((s) => s.clientId);
-  const playersMoveAny = useStore((s) => s.grid.playersMoveAny);
+  const canModify = useCanModify(obj);
 
   const objId = obj?.id;
   const transformable =
     tool === "select" &&
     !!obj &&
     TRANSFORMABLE.has(obj.type) &&
-    canModifyObject(obj, role, clientId, playersMoveAny);
+    canModify;
 
   // attach/detach del nodo
   useEffect(() => {
@@ -54,7 +52,7 @@ export default function SelectionTransformer() {
 
   const patch = () => {
     const node = trRef.current?.nodes()[0];
-    if (!node) return null;
+    if (!node || !canModifyObject(obj)) return null;
     return {
       rotation: node.rotation(),
       x: node.x(),

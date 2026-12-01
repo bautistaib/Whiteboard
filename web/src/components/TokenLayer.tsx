@@ -7,7 +7,7 @@ import { sendThrottled, wsClient } from "../ws";
 import { useAssetImage } from "./useImage";
 import { eraseJustDragged } from "./eraseFlag";
 import { registerNode } from "./nodeRegistry";
-import { useCanModify } from "./DrawLayer";
+import { canModifyObject, useCanModify } from "../objectAccess";
 
 /** Capa de tokens (tope de la pila de capas). */
 export default function TokenLayer() {
@@ -72,7 +72,7 @@ function Token({
     const ids = isGroupLeader ? selection : [obj.id];
     for (const id of ids) {
       const o = objects[id];
-      if (o && o.type === "token") {
+      if (o && o.type === "token" && canModifyObject(o)) {
         groupStart.current[id] = { x: o.data.x ?? 0, y: o.data.y ?? 0 };
       }
     }
@@ -83,6 +83,7 @@ function Token({
     const start = groupStart.current[obj.id] ?? pos;
     const delta = { x: pos.x - start.x, y: pos.y - start.y };
     for (const [id, s] of Object.entries(groupStart.current)) {
+      if (!canModifyObject(useStore.getState().objects[id])) continue;
       const nx = s.x + delta.x;
       const ny = s.y + delta.y;
       updateObjectLocal(id, { x: nx, y: ny });
@@ -100,13 +101,14 @@ function Token({
     const delta = { x: pos.x - start.x, y: pos.y - start.y };
     const ids = Object.keys(groupStart.current);
     for (const [id, s] of Object.entries(groupStart.current)) {
+      if (!canModifyObject(useStore.getState().objects[id])) continue;
       const nx = s.x + delta.x;
       const ny = s.y + delta.y;
       updateObjectLocal(id, { x: nx, y: ny });
       // posición final garantizada al soltar
       wsClient.send("token.move", { id, x: nx, y: ny });
     }
-    if (ids.length === 0) {
+    if (ids.length === 0 && canModifyObject(obj)) {
       updateObjectLocal(obj.id, { x: pos.x, y: pos.y });
       wsClient.send("token.move", { id: obj.id, x: pos.x, y: pos.y });
     }

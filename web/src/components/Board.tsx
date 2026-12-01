@@ -8,12 +8,13 @@ import { simplifyRdp } from "../draw/simplify";
 import { MAX_SPRAY_POINTS, sprayAlong } from "../draw/spray";
 import { gridFromConfig } from "../grid";
 import { createImageClipboard } from "../imageClipboard";
-import { useStore, type SceneObj, type Tool } from "../store";
+import { hasPermission, useStore, type SceneObj, type Tool } from "../store";
+import { canModifyObject } from "../objectAccess";
 import { sendThrottled, wsClient } from "../ws";
 import AoELayer from "./AoELayer";
 import BackgroundLayer from "./BackgroundLayer";
 import { SceneLinkPlacement } from "./SceneLinks";
-import DrawLayer, { canModifyObject } from "./DrawLayer";
+import DrawLayer from "./DrawLayer";
 import { markEraseDragged } from "./eraseFlag";
 import GridLayer from "./GridLayer";
 import OverlayLayer, { type Preview } from "./OverlayLayer";
@@ -83,7 +84,6 @@ export default function Board() {
   const setCamera = useStore((s) => s.setCamera);
   const tool = useStore((s) => s.tool);
   const gridConfig = useStore((s) => s.grid);
-  const role = useStore((s) => s.role);
   const setFollowDm = useStore((s) => s.setFollowDm);
   const followDm = useStore((s) => s.followDm);
   const drawColor = useStore((s) => s.drawColor);
@@ -100,6 +100,10 @@ export default function Board() {
   const snapshotReceived = useStore((s) => s.snapshotReceived);
   const textEdit = useStore((s) => s.textEdit);
   const setTextEdit = useStore((s) => s.setTextEdit);
+  const canEditText = useStore((s) => !s.textEdit?.editId || canModifyObject(s.objects[s.textEdit.editId], s));
+  useEffect(() => {
+    if (!canEditText) setTextEdit(null);
+  }, [canEditText, setTextEdit]);
   const setToolOptionsOpen = useStore((s) => s.setToolOptionsOpen);
   const addObjectLocal = useStore((s) => s.addObjectLocal);
   const updateObjectLocal = useStore((s) => s.updateObjectLocal);
@@ -155,7 +159,7 @@ export default function Board() {
     setCamera(cam);
     if (fromUser) {
       if (followDm) setFollowDm(false);
-      if (role === "dm") {
+      if (hasPermission(useStore.getState(), "camera")) {
         sendThrottled("camera", "camera.sync", cam);
       }
     }
@@ -190,8 +194,8 @@ export default function Board() {
   /** Alta optimista: se ve al instante; el eco del server pisa con el mismo id. */
   const optimisticAdd = (type: SceneObj["type"], data: Record<string, any>): string => {
     const id = crypto.randomUUID();
-    const clientId = useStore.getState().clientId;
-    addObjectLocal({ id, type, z: nextZ(), owner: clientId, data });
+    const st = useStore.getState();
+    addObjectLocal({ id, type, z: nextZ(), owner: st.objectOwnerId || st.clientId, data });
     return id;
   };
 
@@ -322,7 +326,7 @@ export default function Board() {
     const id = target.findAncestor(".scene-object", true)?.id();
     const st = useStore.getState();
     const obj = id && st.objects[id];
-    if (obj && canModifyObject(obj, st.role, st.clientId, st.grid.playersMoveAny)) {
+    if (obj && canModifyObject(obj, st)) {
       setContextMenu({ objId: obj.id, x, y });
     }
   };
@@ -557,15 +561,13 @@ export default function Board() {
 
     const st = useStore.getState();
     const radius = st.eraserWidth / st.camera.scale;
-    const clientId = st.clientId;
-    const isDm = st.role === "dm";
     // todo el borrado se manda como "batch" (1–16 sub-ops por batch, una
     // sola entrada de undo); los cambios locales son optimistas como siempre
     const ops: { type: string; payload: Record<string, any> }[] = [];
 
     for (const obj of Object.values(st.objects)) {
       if (obj.type !== "path") continue;
-      if (!isDm && obj.owner !== clientId) continue;
+      if (!canModifyObject(obj, st)) continue;
       const pts: number[] = obj.data.points ?? [];
       const ox = obj.data.x ?? 0;
       const oy = obj.data.y ?? 0;
@@ -880,7 +882,7 @@ export default function Board() {
     if (!te) return;
     const v = value.trim();
     if (te.editId) {
-      if (v) {
+      if (v && canModifyObject(useStore.getState().objects[te.editId])) {
         updateObjectLocal(te.editId, { text: v });
         wsClient.send("text.update", { id: te.editId, patch: { text: v } });
       }

@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { addVariant, deleteAsset, uploadImage } from "../api";
-import { useStore } from "../store";
+import { hasPermission, useStore, type AssetInfo } from "../store";
 import { wsClient } from "../ws";
 import { SceneLinkList } from "./SceneLinks";
 
@@ -8,8 +8,9 @@ import { SceneLinkList } from "./SceneLinks";
 export default function LibraryPanel() {
   const library = useStore((s) => s.library);
   const token = useStore((s) => s.token);
-  const name = useStore((s) => s.name);
-  const role = useStore((s) => s.role);
+  const memberId = useStore((s) => s.memberId);
+  const editMaps = useStore((s) => hasPermission(s, "maps"));
+  const manageLibrary = useStore((s) => hasPermission(s, "library"));
   const sceneId = useStore((s) => s.sceneId);
   const backgroundAssetId = useStore((s) => s.backgroundAssetId);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -20,6 +21,7 @@ export default function LibraryPanel() {
   const [error, setError] = useState("");
 
   const doUpload = async (file: File, kind: "token" | "map") => {
+    if (kind === "map" && !hasPermission(useStore.getState(), "maps")) return;
     setError("");
     try {
       await uploadImage(token, file, {
@@ -55,6 +57,21 @@ export default function LibraryPanel() {
     variants: library.variants.filter((v) => v.characterId === c.id),
   }));
   const maps = library.assets.filter((a) => a.kind === "map");
+  const removeButton = (asset: AssetInfo | undefined) => {
+    if (!asset || !(manageLibrary || (asset.ownerId && asset.ownerId === memberId))) return null;
+    return (
+      <button className="mini danger" title="Borrar asset" onClick={async (e) => {
+        e.stopPropagation();
+        if (!window.confirm("¿Borrar este asset de la biblioteca?")) return;
+        try {
+          await deleteAsset(token, asset.id);
+          setError("");
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "No se pudo borrar el asset.");
+        }
+      }}>✕</button>
+    );
+  };
 
   return (
     <div className="library">
@@ -63,7 +80,7 @@ export default function LibraryPanel() {
       </div>
       <div className="library-actions">
         <button onClick={() => fileInput.current?.click()}>+ Token</button>
-        {role === "dm" && <button onClick={() => mapInput.current?.click()}>+ Mapa</button>}
+        {editMaps && <button onClick={() => mapInput.current?.click()}>+ Mapa</button>}
       </div>
       <p className="muted small">Pegá imágenes en el lienzo con Ctrl+V. Seleccionalas y usá Ctrl+C para copiarlas.</p>
       <input
@@ -102,7 +119,7 @@ export default function LibraryPanel() {
       {error && <div className="error small">{error}</div>}
 
       <div className="library-list">
-        {role === "dm" && <SceneLinkList />}
+        <SceneLinkList />
         {characters.map((c) => {
           const mainVariant = c.variants[0];
           const mainAsset = library.assets.find((a) => a.id === mainVariant?.assetId);
@@ -146,20 +163,7 @@ export default function LibraryPanel() {
                         <span>
                           {v.label} · {v.sizeCells}×{v.sizeCells}
                         </span>
-                        {asset && (role === "dm" || asset.uploadedBy === name) && (
-                          <button
-                            className="mini danger"
-                            title="Borrar asset"
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              if (window.confirm("¿Borrar este asset?")) {
-                                deleteAsset(token, asset.id, name).catch(() => {});
-                              }
-                            }}
-                          >
-                            ✕
-                          </button>
-                        )}
+                        {removeButton(asset)}
                       </div>
                     );
                   })}
@@ -184,7 +188,7 @@ export default function LibraryPanel() {
           <div key={m.id} className="library-item">
             <img src={`/assets/${m.filename}`} alt="mapa" />
             <span className="muted">{m.uploadedBy}</span>
-            {role === "dm" && (
+            {editMaps && (
               <button
                 className="mini"
                 title="Usar como fondo de la escena actual"
@@ -198,6 +202,7 @@ export default function LibraryPanel() {
                 {backgroundAssetId === m.id ? "Quitar fondo" : "Fondo"}
               </button>
             )}
+            {removeButton(m)}
           </div>
         ))}
       </div>
