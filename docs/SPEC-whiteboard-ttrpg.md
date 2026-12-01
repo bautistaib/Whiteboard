@@ -9,7 +9,7 @@ Whiteboard colaborativo en tiempo real para sesiones de TTRPG por Discord, self-
 - **DM (host):** crea campañas y escenas, edita todo, mueve cualquier objeto, gestiona la biblioteca de assets.
 - **Jugador (3–6 por sesión):** dibuja, mueve tokens (los propios siempre; opcionalmente cualquiera — configurable por el DM), sube imágenes a la biblioteca.
 
-El DM puede delegar permisos individuales por campaña desde el tablero. Cambiar la escena activa, administrar escenas, configurar mapas y grilla, editar objetos ajenos, administrar recursos de biblioteca, transmitir la cámara, compartir el enlace público y borrar la campaña se conceden por separado. Los cambios se aplican en vivo y se guardan para el navegador del jugador. El DM puede revocar permisos a participantes desconectados. La administración de permisos, la regla general de movimiento de tokens y la configuración de la instalación corresponden al DM.
+El DM puede delegar permisos individuales por campaña desde el tablero. Reunir a todos en una escena, administrar escenas, configurar mapas y grilla, editar objetos ajenos, administrar recursos de biblioteca, transmitir la cámara, compartir el enlace público y borrar la campaña se conceden por separado. Los cambios se aplican en vivo y se guardan para el navegador del jugador. El DM puede revocar permisos a participantes desconectados. La administración de permisos, la regla general de movimiento de tokens y la configuración de la instalación corresponden al DM.
 
 ## Features del MVP
 
@@ -17,7 +17,7 @@ El DM puede delegar permisos individuales por campaña desde el tablero. Cambiar
 - Una **campaña** agrupa escenas y una biblioteca de assets.
 - Una **escena** = un canvas: fondo, config de grilla, tokens, dibujos.
 - Todo se guarda automáticamente en el server. Cerrar el navegador o reiniciar el server no pierde nada.
-- El DM puede cambiar de escena en vivo; todos los clientes siguen a la escena activa.
+- Cada participante elige su escena. Sus pestañas en el mismo navegador y rol comparten la elección, que el servidor recuerda durante la sesión. El DM o quien tenga permiso puede reunir a todos en la escena que está viendo. Esa escena pasa a ser la predeterminada de la campaña y se guarda al reiniciar.
 
 ### 2. Canvas colaborativo en tiempo real
 - Sincronización por WebSocket: mover un token o dibujar se ve en <200 ms en los demás clientes.
@@ -42,7 +42,7 @@ El DM puede delegar permisos individuales por campaña desde el tablero. Cambiar
 
 ### 5. Fondos / mapas
 - Subir imagen como fondo de escena (solo DM).
-- El DM ajusta la escala y opacidad del mapa por escena. Puede colocar marcadores vinculados a otras escenas de la campaña y abrir el destino para toda la mesa desde el mapa o la lista de marcadores.
+- El DM ajusta la escala y opacidad del mapa por escena. Puede colocar marcadores vinculados a otras escenas de la campaña. Cualquier participante puede abrir el destino en su propia vista desde el mapa o la lista de marcadores.
 - **Calibración de grilla:** el DM ajusta offset y tamaño de celda hasta que la grilla coincida con el mapa (sliders + preview en vivo).
 - El fondo queda en su propia capa, no seleccionable por jugadores.
 
@@ -65,11 +65,11 @@ El DM puede delegar permisos individuales por campaña desde el tablero. Cambiar
 - **Multi-select y mover en grupo:** selección por rectángulo o Shift+click; el grupo se mueve junto respetando snap.
 - **Badges de estado:** marcadores chicos (color + emoji) apilables sobre un token — veneno, caído, invisible. Sin semántica de reglas, es puro visual.
 - **Plantillas de área de efecto:** círculo, cono y línea medidos en celdas, con relleno semitransparente. Se colocan, rotan y eliminan como cualquier objeto.
-- **"Seguir al DM" (toggle por cliente):** sincroniza tu cámara con la del DM hasta que lo apagues o hagas pan manual.
-- **Ping (click de rueda del mouse):** genera un ping animado en ese punto, visible para todos por ~3 s, con el color/nombre de quien lo hizo. Efímero: no persiste ni entra en el undo. Fallback táctil/sin rueda: mantener presionado.
+- **Seguir la cámara de la mesa** sincroniza tu cámara con quien guía la vista en tu escena. Se desactiva al mover la cámara manualmente.
+- **Ping** con la rueda del mouse o una pulsación larga en el tablero. La señal aparece unos tres segundos para quienes están en la misma escena y queda fuera de la persistencia y el undo.
 - **Undo por usuario (Ctrl+Z):** deshace la última acción *propia*, sin importar qué hicieron los demás en el medio. Ctrl+Shift+Z rehace. Detalle de diseño:
   - El server mantiene una pila de undo **por usuario** (cap ~50): cada operación aplicada guarda su inversa (crear→borrar, borrar→recrear con snapshot, mover→mover de vuelta, editar→props anteriores).
-  - Ctrl+Z aplica la inversa como una operación nueva que se broadcastea a todos (no es rollback de estado global).
+  - Ctrl+Z aplica la inversa más reciente del usuario en su escena visible. Quienes estén en esa escena reciben la operación. Al volver a otra escena se puede continuar su historial dentro del límite compartido por usuario.
   - Best-effort ante conflictos: si el objeto ya no existe (otro lo borró), ese item se descarta y se deshace el anterior; si otro lo modificó después, la inversa pisa con last-writer-wins. Semántica simple y predecible, sin transformación de operaciones.
 
 ### 9. Dados integrados (ampliación de scope)
@@ -107,9 +107,9 @@ El DM puede delegar permisos individuales por campaña desde el tablero. Cambiar
 - **Un solo contenedor:** el backend sirve el frontend buildeado como estáticos. Menos piezas = menos debugging para el DM.
 
 ### Modelo de sincronización
-- **Estado autoritativo en el servidor.** Los clientes emiten eventos (`token.move`, `draw.add`, `scene.switch`, …); el server valida, aplica al estado en memoria, persiste y hace broadcast a la sala.
+- **Estado autoritativo en el servidor.** Los clientes identifican la escena de origen en las operaciones del tablero. El servidor valida la vista del emisor, aplica la operación y transmite el cambio a quienes comparten esa escena. Presencia, dados y biblioteca mantienen su alcance por campaña y sus permisos de visibilidad.
 - **Optimistic updates** solo para el drag propio (fluidez); el resto espera confirmación del server.
-- Al conectar o reconectar, el cliente recibe un **snapshot completo** de la escena activa y de ahí en más aplica deltas. Nada de CRDTs: para <10 usuarios con server autoritativo es complejidad innecesaria.
+- Al conectar o reconectar, el cliente recibe un **snapshot completo** de su escena. Si su elección ya no existe o el servidor se reinició, recibe el tablero predeterminado de la campaña.
 - Throttle de eventos de drag (~30 Hz) con posición final garantizada al soltar.
 - Los trazos se mandan **al soltar** (un op por trazo; no hay streaming en progreso). Existe una op compuesta `batch` (1–16 sub-ops, atómica, una sola entrada de undo) para borrado parcial y simetría. Límite de 256 KB por payload.
 

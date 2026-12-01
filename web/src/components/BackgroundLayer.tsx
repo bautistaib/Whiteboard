@@ -2,7 +2,7 @@ import type Konva from "konva";
 import { useEffect, useRef } from "react";
 import { Image as KImage, Layer, Transformer } from "react-konva";
 import { defaultBackgroundTransform } from "../grid";
-import { hasPermission, useStore } from "../store";
+import { hasPermission, isCurrentScene, useStore } from "../store";
 import { wsClient } from "../ws";
 import { useAssetImage } from "./useImage";
 import { SceneLinkPins } from "./SceneLinks";
@@ -17,6 +17,7 @@ export default function BackgroundLayer() {
   const assets = useStore((s) => s.library.assets);
   const unlocked = useStore((s) => s.backgroundUnlocked && hasPermission(s, "maps"));
   const sceneId = useStore((s) => s.sceneId);
+  const revision = useStore((s) => s.sceneRevision);
   const grid = useStore((s) => s.grid);
   const asset = assets.find((a) => a.id === backgroundAssetId);
   const img = useAssetImage(asset?.filename);
@@ -35,7 +36,7 @@ export default function BackgroundLayer() {
 
   const commitTransform = () => {
     const node = imageRef.current;
-    if (!node || !hasPermission(useStore.getState(), "maps")) return;
+    if (!node || !isCurrentScene(revision) || !hasPermission(useStore.getState(), "maps")) return;
     const next = {
       x: node.x(),
       y: node.y(),

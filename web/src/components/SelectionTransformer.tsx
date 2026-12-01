@@ -1,7 +1,7 @@
 import type Konva from "konva";
 import { useEffect, useRef } from "react";
 import { Transformer } from "react-konva";
-import { useStore } from "../store";
+import { isCurrentScene, useStore } from "../store";
 import { sendThrottled, wsClient } from "../ws";
 import { prefixOf } from "../pages/BoardPage";
 import { canModifyObject, useCanModify } from "../objectAccess";
@@ -22,6 +22,7 @@ export default function SelectionTransformer() {
   const transforming = useRef(false);
 
   const tool = useStore((s) => s.tool);
+  const revision = useStore((s) => s.sceneRevision);
   const selection = useStore((s) => s.selection);
   const obj = useStore((s) => (selection.length === 1 ? s.objects[selection[0]] : undefined));
   const canModify = useCanModify(obj);
@@ -52,7 +53,7 @@ export default function SelectionTransformer() {
 
   const patch = () => {
     const node = trRef.current?.nodes()[0];
-    if (!node || !canModifyObject(obj)) return null;
+    if (!node || !isCurrentScene(revision) || !canModifyObject(obj)) return null;
     return {
       rotation: node.rotation(),
       x: node.x(),

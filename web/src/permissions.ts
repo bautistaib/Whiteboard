@@ -1,5 +1,5 @@
 export const permissionOptions = [
-  { key: "navigate", title: "Cambiar de escena", detail: "Llevar a la mesa a otra escena desde una pestaña o un marcador." },
+  { key: "navigate", title: "Reunir a la mesa", detail: "Llevar a todos a la escena que estás viendo y usarla para las nuevas conexiones." },
   { key: "scenes", title: "Administrar escenas", detail: "Crear, renombrar y borrar escenas de la campaña." },
   { key: "maps", title: "Editar mapas y grilla", detail: "Subir fondos, calibrar la grilla y colocar marcadores." },
   { key: "objects", title: "Editar objetos ajenos", detail: "Mover, modificar y borrar tokens y dibujos de otras personas." },

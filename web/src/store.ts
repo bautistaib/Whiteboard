@@ -154,6 +154,7 @@ export interface UserInfo {
   name: string;
   role: Role;
   visibleTabs: number;
+  sceneId?: string;
 }
 
 export interface PingInfo {
@@ -208,6 +209,12 @@ export function ownsBoardObject(owner: string, state: Pick<BoardState, "objectOw
   return owner.startsWith("board-v1:") ? owner === state.objectOwnerId : owner === state.clientId;
 }
 
+/** Descarta gestos y tareas asíncronas iniciados sobre un snapshot anterior. */
+export function isCurrentScene(revision: number): boolean {
+  const st = useStore.getState();
+  return st.connected && !st.scenePending && st.sceneRevision === revision;
+}
+
 interface BoardState {
   // sesión
   token: string;
@@ -229,6 +236,9 @@ interface BoardState {
   // escena
   sceneId: string;
   sceneName: string;
+  sceneRevision: number;
+  scenePending: { opId: string; targetId: string; action: "view" | "gather" } | null;
+  sceneNotice: string | null;
   grid: GridConfig;
   backgroundAssetId: string | null;
   sceneLinks: Record<string, { x: number; y: number }>;
@@ -328,7 +338,6 @@ interface BoardState {
   setTextEdit: (t: BoardState["textEdit"]) => void;
   setToolOptionsOpen: (v: boolean) => void;
   setBackgroundUnlocked: (v: boolean) => void;
-  setPreviousSceneId: (id: string | null) => void;
   setTunnelBannerOpen: (v: boolean) => void;
   updateObjectLocal: (id: string, patch: Record<string, any>) => void;
   /** Alta optimista: el objeto aparece ya; el eco del server (mismo uuid) lo pisa. */
@@ -354,6 +363,9 @@ export const useStore = create<BoardState>((set, get) => ({
 
   sceneId: "",
   sceneName: "",
+  sceneRevision: 0,
+  scenePending: null,
+  sceneNotice: null,
   grid: defaultGridConfig(),
   backgroundAssetId: null,
   sceneLinks: {},
@@ -404,6 +416,9 @@ export const useStore = create<BoardState>((set, get) => ({
   setSession: (s) => set(s),
 
   applySnapshot: (msg) => {
+    const before = get();
+    const changed = before.sceneId !== msg.scene.id;
+    const previous = changed ? before.sceneId : before.previousSceneId;
     const objects: Record<string, SceneObj> = {};
     for (const o of msg.objects) objects[o.id] = { ...o, owner: o.objectOwnerId ?? o.owner };
     set({
@@ -417,6 +432,13 @@ export const useStore = create<BoardState>((set, get) => ({
       ...(!hasPermission({ role: get().role, permissions: msg.permissions ?? [] }, "maps") && { backgroundUnlocked: false }),
       sceneId: msg.scene.id,
       sceneName: msg.scene.name,
+      sceneRevision: before.sceneRevision + 1,
+      scenePending: changed || msg.reason || msg.opId === before.scenePending?.opId ? null : before.scenePending,
+      sceneNotice: msg.reason === "gather" ? `La mesa está reunida en «${msg.scene.name}».`
+        : msg.reason === "delete" ? `La escena se eliminó. Ahora estás en «${msg.scene.name}».`
+        : changed ? null : before.sceneNotice,
+      previousSceneId: msg.scenes.some((s: SceneSummary) => s.id === previous) ? previous : null,
+      ...(changed && { camera: { x: 0, y: 0, scale: 1 }, backgroundUnlocked: false }),
       grid: normalizeGridConfig(msg.scene.grid),
       backgroundAssetId: msg.scene.backgroundAssetId ?? null,
       sceneLinks: msg.scene.links ?? {},
@@ -427,6 +449,9 @@ export const useStore = create<BoardState>((set, get) => ({
       library: msg.library,
       selection: [],
       pings: [],
+      cursors: {},
+      contextMenu: null,
+      textEdit: null,
       diceRolls: (msg.diceRolls ?? []).slice(-DICE_HISTORY_LIMIT),
       measure: null,
     });
@@ -488,7 +513,7 @@ export const useStore = create<BoardState>((set, get) => ({
   applyPresence: (users) =>
     set((st) => {
       const cursors = { ...st.cursors };
-      const ids = new Set(users.map((u) => u.clientId));
+      const ids = new Set(users.filter((u) => !u.sceneId || u.sceneId === st.sceneId).map((u) => u.clientId));
       for (const id of Object.keys(cursors)) {
         if (!ids.has(id)) delete cursors[id];
       }
@@ -528,7 +553,6 @@ export const useStore = create<BoardState>((set, get) => ({
   setSceneUpdate: (msg) =>
     set((st) => ({
       scenes: msg.scenes,
-      sceneId: msg.scene.id,
       sceneName: msg.scene.name,
       grid: normalizeGridConfig(msg.scene.grid),
       backgroundAssetId: msg.scene.backgroundAssetId ?? null,
@@ -621,7 +645,6 @@ export const useStore = create<BoardState>((set, get) => ({
   setTextEdit: (t) => set({ textEdit: t }),
   setToolOptionsOpen: (v) => set({ toolOptionsOpen: v }),
   setBackgroundUnlocked: (v) => set({ backgroundUnlocked: v }),
-  setPreviousSceneId: (id) => set({ previousSceneId: id }),
   setTunnelBannerOpen: (v) => set({ tunnelBannerOpen: v }),
 
   addObjectLocal: (obj) =>

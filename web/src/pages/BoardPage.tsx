@@ -11,7 +11,6 @@ import TunnelBanner from "../components/TunnelBanner";
 import { gridFromConfig } from "../grid";
 import { hasPermission, useStore, type Tool } from "../store";
 import { canModifyObject } from "../objectAccess";
-import { openScene } from "../components/SceneLinks";
 import { getTheme, setTheme, type Theme } from "../theme";
 import { wsClient } from "../ws";
 
@@ -34,6 +33,9 @@ export default function BoardPage() {
   const tunnelBannerOpen = useStore((s) => s.tunnelBannerOpen);
   const setTunnelBannerOpen = useStore((s) => s.setTunnelBannerOpen);
   const users = useStore((s) => s.users);
+  const scenes = useStore((s) => s.scenes);
+  const revision = useStore((s) => s.sceneRevision);
+  const sceneNotice = useStore((s) => s.sceneNotice);
   const watching = users.filter((u) => u.visibleTabs > 0).length;
   const visibleTabs = users.reduce((sum, u) => sum + u.visibleTabs, 0);
   const fatalReason = useStore((s) => s.fatalReason);
@@ -56,6 +58,7 @@ export default function BoardPage() {
       const target = e.target as HTMLElement;
       if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
       const st = useStore.getState();
+      if (st.scenePending) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         wsClient.send(e.shiftKey ? "redo" : "undo");
@@ -74,9 +77,9 @@ export default function BoardPage() {
         st.setTool("pan");
         st.setSelection([]);
         st.setContextMenu(null);
-      } else if (e.altKey && e.key === "ArrowLeft" && st.previousSceneId && hasPermission(st, "navigate")) {
+      } else if (e.altKey && e.key === "ArrowLeft" && st.previousSceneId) {
         e.preventDefault();
-        openScene(st.previousSceneId);
+        wsClient.navigate("view", st.previousSceneId);
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
         const t = TOOL_KEYS[e.key.toLowerCase()];
         if (t && (!ADVANCED_TOOLS.has(t) || st.advancedMode)) st.setTool(t);
@@ -130,6 +133,7 @@ export default function BoardPage() {
                     <span>{u.name}</span>
                     {u.role === "dm" && <span className="badge-dm">DM</span>}
                     {u.clientId === clientId && <span className="muted">(vos)</span>}
+                    <span className="roster-scene">{scenes.find((scene) => scene.id === u.sceneId)?.name}</span>
                     <span className="roster-status">{u.visibleTabs > 0 ? "Mirando" : "En segundo plano"}</span>
                   </div>
                 ))}
@@ -161,7 +165,11 @@ export default function BoardPage() {
       <TunnelBanner />
       <div className="board-main">
         <Toolbar />
-        <Board />
+        <Board key={revision} />
+        {sceneNotice && <div className="scene-notice" role="status">
+          {sceneNotice}
+          <button className="mini" aria-label="Cerrar aviso de escena" onClick={() => useStore.setState({ sceneNotice: null })}>✕</button>
+        </div>}
         <LibraryPanel />
         <DicePanel />
         <DiceOverlay />

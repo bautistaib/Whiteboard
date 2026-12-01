@@ -1,64 +1,66 @@
-import { hasPermission, useStore } from "../store";
+import { hasPermission, useStore, type SceneSummary } from "../store";
 import { wsClient } from "../ws";
-import { openScene } from "./SceneLinks";
 
-/** Pestañas de escenas: el DM cambia/crea/renombra; todos siguen la activa. */
 export default function SceneTabs() {
   const scenes = useStore((s) => s.scenes);
   const manage = useStore((s) => hasPermission(s, "scenes"));
-  const navigate = useStore((s) => hasPermission(s, "navigate"));
-  const sceneName = useStore((s) => s.sceneName);
+  const canGather = useStore((s) => hasPermission(s, "navigate"));
+  const sceneId = useStore((s) => s.sceneId);
+  const pending = useStore((s) => s.scenePending);
+  const connected = useStore((s) => s.snapshotReceived);
+  const disabled = !connected || !!pending;
 
-  if (!manage && !navigate) {
-    return <span className="scene-tabs player">{sceneName}</span>;
-  }
+  const createScene = () => {
+    const suggested = `Escena ${scenes.length + 1}`;
+    const name = window.prompt("Nombre de la escena:", suggested);
+    if (name !== null) wsClient.send("scene.create", { id: crypto.randomUUID(), name: name.trim() || suggested });
+  };
+
+  const renameScene = (scene: SceneSummary) => {
+    const name = window.prompt("Nombre de la escena:", scene.name)?.trim();
+    if (name) wsClient.send("scene.rename", { sceneId: scene.id, name });
+  };
+
+  const deleteScene = (scene: SceneSummary) => {
+    if (window.confirm(`¿Borrar la escena «${scene.name}» con todo su contenido?`)) {
+      wsClient.send("scene.delete", { sceneId: scene.id });
+    }
+  };
 
   return (
-    <span className="scene-tabs">
-      {scenes.map((s) => (
-        <button
-          key={s.id}
-          className={`scene-tab ${s.isActive ? "active" : ""}`}
-          onClick={() => openScene(s.id)}
-          onDoubleClick={() => {
-            if (!manage) return;
-            const name = window.prompt("Nombre de la escena:", s.name);
-            if (name?.trim()) wsClient.send("scene.rename", { sceneId: s.id, name: name.trim() });
-          }}
-          title={[s.isActive ? "Escena activa" : navigate ? "Cambiar a esta escena" : s.name,
-            manage && "Doble clic para renombrar"].filter(Boolean).join(" · ")}
-        >
-          {s.name}
-          {manage && !s.isActive && scenes.length > 1 && (
-            <span
-              className="scene-del"
-              title="Borrar esta escena (con todo su contenido)"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (window.confirm(`¿Borrar la escena "${s.name}" con todo su contenido?`)) {
-                  wsClient.send("scene.delete", { sceneId: s.id });
-                }
-              }}
+    <>
+      <span className="scene-tabs" role="group" aria-label="Escenas">
+        {scenes.map((s) => (
+          <span className="scene-tab-item" key={s.id}>
+            <button
+              className={`scene-tab ${s.id === sceneId ? "active" : ""}`}
+              aria-current={s.id === sceneId ? "page" : undefined}
+              disabled={disabled}
+              onClick={() => wsClient.navigate("view", s.id)}
+              onDoubleClick={manage ? () => renameScene(s) : undefined}
+              title={[s.id === sceneId ? "Tu escena actual" : "Abrir en tu tablero",
+                manage && "Doble clic para renombrar"].filter(Boolean).join(" · ")}
             >
-              ✕
-            </span>
-          )}
+              {s.name}
+            </button>
+            {manage && !s.isActive && scenes.length > 1 && (
+              <button className="scene-del" disabled={disabled} aria-label={`Borrar ${s.name}`}
+                title="Borrar esta escena (con todo su contenido)" onClick={() => deleteScene(s)}>
+                ✕
+              </button>
+            )}
+          </span>
+        ))}
+        {manage && (
+          <button className="scene-tab add" disabled={disabled} title="Nueva escena" onClick={createScene}>+</button>
+        )}
+      </span>
+      {canGather && (
+        <button className="mini scene-gather" disabled={disabled} title="Llevar a la mesa a tu escena actual"
+          onClick={() => wsClient.navigate("gather", sceneId)}>
+          {pending?.action === "gather" ? "Reuniendo…" : "Reunir a todos aquí"}
         </button>
-      ))}
-      {manage && <button
-        className="scene-tab add"
-        title="Nueva escena"
-        onClick={() => {
-          const name = window.prompt("Nombre de la escena:", `Escena ${scenes.length + 1}`);
-          if (name === null) return;
-          wsClient.send("scene.create", {
-            id: crypto.randomUUID(),
-            name: name?.trim() || `Escena ${scenes.length + 1}`,
-          });
-        }}
-      >
-        +
-      </button>}
-    </span>
+      )}
+    </>
   );
 }

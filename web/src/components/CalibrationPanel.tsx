@@ -24,8 +24,9 @@ export default function CalibrationPanel({ onClose }: { onClose: () => void }) {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
     if (Object.keys(pending.current).length) {
-      if (hasPermission(useStore.getState(), "maps")) {
-        wsClient.send("scene.setGrid", { sceneId, patch: pending.current });
+      const st = useStore.getState();
+      if (st.sceneId === sceneId && hasPermission(st, "maps")) {
+        wsClient.send("scene.setGrid", { sceneId, patch: pending.current }, sceneId);
       }
       pending.current = {};
     }
@@ -44,7 +45,12 @@ export default function CalibrationPanel({ onClose }: { onClose: () => void }) {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(flush, 250);
   };
-  useEffect(() => flush, [sceneId]);
+  useEffect(() => {
+    const unsubscribe = useStore.subscribe((st, previous) => {
+      if (st.scenePending && !previous.scenePending) flush();
+    });
+    return () => { unsubscribe(); flush(); };
+  }, [sceneId]);
 
   return (
     <div className="calibration-panel">

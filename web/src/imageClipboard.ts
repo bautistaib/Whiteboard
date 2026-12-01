@@ -35,11 +35,12 @@ export function createImageClipboard(
   // Invalida uploads pendientes incluso si se sale de una escena y se vuelve a ella.
   let generation = 0;
   const unsubscribe = useStore.subscribe((next, prev) => {
-    if (next.sceneId !== prev.sceneId || next.token !== prev.token || !next.connected) generation++;
+    if (next.sceneRevision !== prev.sceneRevision || next.sceneId !== prev.sceneId ||
+        next.scenePending !== prev.scenePending || next.token !== prev.token || !next.connected) generation++;
   });
   const ready = () => {
     const st = useStore.getState();
-    return active && st.connected && st.snapshotReceived && !st.textEdit;
+    return active && st.connected && st.snapshotReceived && !st.textEdit && !st.scenePending;
   };
   const fail = (err: unknown) => {
     if (active) reportError(err instanceof Error ? err.message : "No se pudo agregar la imagen.");

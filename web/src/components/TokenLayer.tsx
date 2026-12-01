@@ -2,7 +2,7 @@ import type Konva from "konva";
 import { useRef } from "react";
 import { Group, Image as KImage, Layer, Rect, Text } from "react-konva";
 import { gridFromConfig } from "../grid";
-import { sortedObjects, useStore, type SceneObj } from "../store";
+import { isCurrentScene, sortedObjects, useStore, type SceneObj } from "../store";
 import { sendThrottled, wsClient } from "../ws";
 import { useAssetImage } from "./useImage";
 import { eraseJustDragged } from "./eraseFlag";
@@ -33,6 +33,7 @@ function Token({
   groupStart: React.MutableRefObject<Record<string, { x: number; y: number }>>;
 }) {
   const tool = useStore((s) => s.tool);
+  const revision = useStore((s) => s.sceneRevision);
   const selected = useStore((s) => s.selection.includes(obj.id));
   const selection = useStore((s) => s.selection);
   const objects = useStore((s) => s.objects);
@@ -79,6 +80,7 @@ function Token({
   };
 
   const onDragMove = (e: Konva.KonvaEventObject<DragEvent>) => {
+    if (!isCurrentScene(revision)) return;
     const pos = e.target.position();
     const start = groupStart.current[obj.id] ?? pos;
     const delta = { x: pos.x - start.x, y: pos.y - start.y };
@@ -94,6 +96,7 @@ function Token({
   };
 
   const onDragEnd = (e: Konva.KonvaEventObject<DragEvent>) => {
+    if (!isCurrentScene(revision)) return;
     const grid = gridFromConfig(gridConfig);
     let pos = e.target.position();
     if (gridConfig.snap) pos = grid.snap(pos);

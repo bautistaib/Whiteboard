@@ -1,6 +1,6 @@
 /** Cliente WebSocket: reconexión con backoff, cola de ops hasta el snapshot. */
 
-import { useStore } from "./store";
+import { hasPermission, useStore } from "./store";
 import type { DiceVisibility } from "./dice";
 import type { Permission } from "./permissions";
 
@@ -11,13 +11,15 @@ function uuid(): string {
 class WSClient {
   private ws: WebSocket | null = null;
   private token = "";
-  private queue: string[] = [];
+  private queue: { text: string; sceneId?: string }[] = [];
   private reconnectDelay = 500;
   private closedByUser = false;
 
   connect(token: string, name: string, clientId: string) {
     this.token = token;
     this.closedByUser = false;
+    this.queue = [];
+    useStore.setState({ connected: false, snapshotReceived: false, sceneId: "", previousSceneId: null, scenePending: null, sceneNotice: null });
     useStore.setState({ fatalReason: null, diceRolls: [], diceUnread: 0, dicePendingId: null, diceError: null, diceAnimations: [], serverClockOffsetMs: 0,
       memberId: null, permissions: [], permissionMembers: [], permissionPending: null, permissionError: null, tunnelUrl: null });
     this.open(name, clientId);
@@ -74,11 +76,14 @@ class WSClient {
         // flush de ops encoladas pre-snapshot
         const queued = this.queue;
         this.queue = [];
-        for (const text of queued) ws.send(text);
+        for (const entry of queued) {
+          if (!entry.sceneId || entry.sceneId === msg.scene.id) ws.send(entry.text);
+        }
         return;
       }
       // nunca procesar ops antes del snapshot (reconnect race)
       if (!useStore.getState().snapshotReceived) return;
+      if (msg.sceneId && msg.sceneId !== st.sceneId) return;
 
       switch (msg.type) {
         case "op":
@@ -120,7 +125,7 @@ class WSClient {
           // el snapshot nuevo ya llegó antes de este mensaje
           break;
         case "scene.update":
-          st.setSceneUpdate(msg);
+          if (msg.scene.id === st.sceneId) st.setSceneUpdate(msg);
           break;
         case "library.update":
           st.setLibrary(msg.library);
@@ -129,6 +134,9 @@ class WSClient {
           st.setTunnelUrl(msg.url);
           break;
         case "error":
+          if (msg.opId && msg.opId === st.scenePending?.opId) {
+            useStore.setState({ scenePending: null, sceneNotice: msg.reason ?? "No se pudo cambiar de escena." });
+          }
           if (msg.opId && msg.opId === st.permissionPending) {
             useStore.setState({ permissionPending: null, permissionError: msg.reason });
           }
@@ -152,6 +160,8 @@ class WSClient {
         connected: false, snapshotReceived: false, users: [], cursors: {}, dicePendingId: null, diceAnimations: [],
         memberId: null, permissions: [], permissionMembers: [], permissionPending: null, permissionError: null,
         tunnelUrl: null, placingLinkTo: null, backgroundUnlocked: false,
+        scenePending: null,
+        ...(useStore.getState().scenePending && { sceneNotice: "Se cortó la conexión durante el cambio de escena." }),
         ...(pendingRoll ? { diceError: "Se cortó la conexión. Revisá el historial al reconectar para ver si llegó tu tirada." } : {}),
       });
       // cierres fatales: el server rechazó el link o la campaña dejó de
@@ -179,13 +189,29 @@ class WSClient {
   }
 
   /** Encola si el snapshot todavía no llegó (reconnect race). */
-  send(type: string, payload: Record<string, any> = {}) {
-    const text = JSON.stringify({ type, opId: uuid(), payload });
+  send(type: string, payload: Record<string, any> = {}, sourceSceneId = useStore.getState().sceneId) {
+    const sceneId = type === "presence.rename" ? undefined : sourceSceneId;
+    if (sceneId === "") return;
+    const text = JSON.stringify({ type, opId: uuid(), sceneId, payload });
     if (this.ws?.readyState === WebSocket.OPEN && useStore.getState().snapshotReceived) {
       this.ws.send(text);
-    } else {
-      this.queue.push(text);
+    } else if (type !== "cursor.move" && type !== "ping" && type !== "camera.sync") {
+      this.queue.push({ text, sceneId });
     }
+  }
+
+  navigate(action: "view" | "gather", targetId: string) {
+    const st = useStore.getState();
+    if (st.scenePending || !st.scenes.some((s) => s.id === targetId)) return;
+    if (action === "view" && st.sceneId === targetId) return;
+    if (action === "gather" && !hasPermission(st, "navigate")) return;
+    if (this.ws?.readyState !== WebSocket.OPEN || !st.snapshotReceived) {
+      useStore.setState({ sceneNotice: "Esperá a que vuelva la conexión para cambiar de escena." });
+      return;
+    }
+    const opId = uuid();
+    useStore.setState({ scenePending: { opId, targetId, action }, sceneNotice: null });
+    this.ws.send(JSON.stringify({ type: `scene.${action}`, opId, sceneId: st.sceneId, payload: { sceneId: targetId } }));
   }
 
   setPermission(memberId: string, permission: Permission, enabled: boolean) {

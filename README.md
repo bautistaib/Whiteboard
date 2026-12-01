@@ -50,7 +50,7 @@ La primera vez tarda varios minutos (está construyendo el server dentro de Dock
 
 ## Delegar permisos durante la partida
 
-Entrá como DM, abrí **Permisos** en la barra superior y elegí a alguien que haya entrado con el enlace de jugador. Cada interruptor habilita una acción en esta campaña. Por ejemplo, dale **Cambiar de escena** y **Guiar la cámara** a quien va a dirigir una parte de la sesión. El jugador ve las herramientas en el acto y puede consultar **Mis permisos**.
+Entrá como DM, abrí **Permisos** en la barra superior y elegí a alguien que haya entrado con el enlace de jugador. Por ejemplo, activá **Reunir a la mesa** y **Guiar la cámara** para que dirija una parte de la sesión. El jugador ve las herramientas en el acto y puede consultar **Mis permisos**.
 
 También podés delegar la administración de escenas, mapas y grilla, biblioteca, objetos ajenos e invitaciones. **Borrar esta campaña** es un permiso independiente que permite eliminar todo su contenido. La asignación de permisos y la regla general para mover tokens siguen en manos del DM.
 
@@ -66,14 +66,15 @@ Copiá la carpeta `data` (dentro de `Documentos\ttrpg-board`). Ahí está absolu
 
 ## Qué tiene
 
-- **Participantes en línea**. El botón 👥 muestra cuántas personas entraron y cuántas están mirando el tablero. Abrilo para ver nombres, quién está en segundo plano y cuántas pestañas tienen el tablero visible. Si abrís dos pestañas en el mismo navegador, figurás una sola vez.
-- **Campañas y escenas persistentes**: cerrar el navegador o reiniciar el server no pierde nada. El DM puede tener varias escenas y cambiar en vivo; todos los clientes siguen la escena activa. Las escenas se pueden borrar (✕ en la pestaña) y las campañas también (botón *Borrar* en la página inicial).
+- **Participantes en línea**. El botón 👥 muestra quién está conectado, en qué escena está y si tiene el tablero visible. Si entrás con el mismo navegador y rol en dos pestañas, ambas muestran tu escena.
+- **Escenas por participante**. Abrí una pestaña de escena para visitar ese tablero. Podés explorar un mapa mientras el resto sigue jugando en otro. Los dibujos, tokens, cursores y pings se comparten con quienes estén en tu escena. Las tiradas públicas y la biblioteca siguen siendo de toda la campaña. Si volvés a entrar con el mismo navegador y rol, retomás tu escena mientras el servidor siga en marcha.
+- **Reunir a la mesa**. Como DM o jugador con permiso, abrí la escena de destino y pulsá **Reunir a todos aquí**. Todos pasan a tu escena y después pueden volver a elegir otra. Quien entre por primera vez arrancará en la última escena donde se reunió la mesa.
 - **Canvas en tiempo real**: mover un token o dibujar se ve al instante en los demás. Cada uno tiene su propia cámara (pan y zoom independientes). Se ven los cursores de los demás con su nombre.
 - **Grilla cuadrada o hexagonal** (flat-top y pointy-top): tamaño, color, opacidad, snap-to-grid y calibración sobre el mapa (offset + tamaño de celda, con preview en vivo).
 - **Medición**: click y arrastrar muestra distancia en celdas y metros (configurable, default 1,5 m/celda; en hex usa distancia hexagonal real).
 - **Tokens con biblioteca**: subís la imagen una vez y queda para siempre. Personajes con **formas/variantes** (ej: druida y sus transformaciones): click derecho → *Cambiar forma* y el swap es instantáneo, conservando posición, dueño y badges.
 - **Fondos y mapas**. En el panel de grilla (#), el DM puede ajustar la escala y la opacidad del mapa. La rueda acerca o aleja la vista de quien la usa.
-- **Marcadores de escena**. Si ya hay dos escenas, elegí la de destino en **Biblioteca → Marcadores de escena**, pulsá **Colocar** y hacé clic en el mapa. Con la herramienta de selección, el DM puede abrir el marcador para llevar a toda la mesa a esa escena. También puede abrirlo, moverlo o quitarlo desde la lista.
+- **Marcadores de escena**. Cualquier participante puede visitar el destino desde un marcador del mapa o desde la lista de la biblioteca. Para colocar, mover o quitar marcadores, entrá como DM o con permiso para editar mapas.
 - **Agregar imágenes**. Arrastrá archivos desde una carpeta y soltalos donde quieras ubicarlos en el tablero. También podés copiar una imagen o captura y pegarla con **Ctrl+V** en el centro de tu vista. Con la herramienta de selección, **Ctrl+C / Ctrl+V** copia imágenes y tokens entre escenas de la misma campaña. En Mac usá **⌘**. Podés agregar hasta 16 imágenes a la vez, de hasta 10 MB cada una, y deshacer el grupo con **Ctrl+Z**.
 - **Dibujo**: lápiz, resaltador, rectángulos, círculos, líneas, flechas y texto. Opacidad, trazo punteado y relleno de formas. Con el **modo avanzado** (🎨): estabilizador, ancho por presión o velocidad, spray, balde de pintura, mezcla multiplicar/pantalla, simetría y cuentagotas. Cualquier dibujo se puede **convertir en token** reutilizable.
 - **Calidad de vida en combate**: duplicar tokens (Ctrl+D), multi-selección y movimiento en grupo, badges de estado (☠️🔥🧊…), plantillas de área (círculo/cono/línea medidas en celdas), *"seguir al DM"* (sincroniza tu cámara con la del DM), **ping** con click de la rueda (o mantener presionado en táctil), y **deshacer/rehacer por usuario** (Ctrl+Z / Ctrl+Shift+Z).
@@ -103,7 +104,7 @@ Copiá la carpeta `data` (dentro de `Documentos\ttrpg-board`). Ahí está absolu
 | Copiar / pegar imágenes y tokens seleccionados | Ctrl+C / Ctrl+V (⌘ en Mac); también pega imágenes o capturas del portapapeles |
 | Exportar lo visible como PNG | Botón 📷 de la barra de herramientas (ideal para el recap en Discord) |
 | Tirar dados | Botón **🎲 Dados** arriba → dado rápido o fórmula + Enter. Esc cierra el panel |
-| Borrar una escena | ✕ en la pestaña de una escena inactiva, con el rol DM o el permiso **Administrar escenas** |
+| Borrar una escena | ✕ junto a la escena, con el rol DM o el permiso **Administrar escenas**. Quienes la estaban viendo regresan a la escena predeterminada de la campaña |
 | Deshacer / rehacer | Ctrl+Z / Ctrl+Shift+Z |
 | Borrar selección | Supr |
 | Cambiar de herramienta | V/H/P/R/O/L/A/T/E/M |

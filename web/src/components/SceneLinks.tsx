@@ -5,16 +5,9 @@ import { hasPermission, useStore } from "../store";
 import { wsClient } from "../ws";
 import { getNode, registerNode } from "./nodeRegistry";
 
-export function openScene(sceneId: string) {
-  const st = useStore.getState();
-  if (!hasPermission(st, "navigate") || st.sceneId === sceneId) return;
-  st.setPreviousSceneId(st.sceneId);
-  wsClient.send("scene.switch", { sceneId });
-}
-
 export function SceneLinkList() {
   const edit = useStore((s) => hasPermission(s, "maps"));
-  const navigate = useStore((s) => hasPermission(s, "navigate"));
+  const disabled = useStore((s) => !!s.scenePending || !s.snapshotReceived);
   const scenes = useStore((s) => s.scenes);
   const sceneId = useStore((s) => s.sceneId);
   const links = useStore((s) => s.sceneLinks);
@@ -28,16 +21,15 @@ export function SceneLinkList() {
     useStore.getState().setTool("select");
     useStore.setState({ placingLinkTo: id });
   };
-  if (!destinations.length || (!edit && (!navigate || !marked.length))) return null;
+  if (!destinations.length || (!edit && !marked.length)) return null;
 
   return (
     <section className="scene-links" aria-label="Marcadores de escena">
       <div className="library-section">Marcadores de escena</div>
       {marked.map((s) => (
         <div className="scene-link-row" key={s.id}>
-          {navigate ? (
-            <button className="mini scene-link-name" title={`Abrir ${s.name} para todos`} onClick={() => openScene(s.id)}>{s.name}</button>
-          ) : <span className="scene-link-name">{s.name}</span>}
+          <button className="mini scene-link-name" disabled={disabled} title={`Abrir ${s.name} en tu tablero`}
+            onClick={() => wsClient.navigate("view", s.id)}>{s.name}</button>
           {edit && (
             <>
               <button className="mini" aria-label={`Mover marcador de ${s.name}`} title="Mover marcador" onClick={() => place(s.id)}>✥</button>
@@ -70,7 +62,7 @@ export function SceneLinkPins({ transform }: { transform: BackgroundTransform })
   const links = useStore((s) => s.sceneLinks);
   const scenes = useStore((s) => s.scenes);
   const cameraScale = useStore((s) => s.camera.scale);
-  const enabled = useStore((s) => hasPermission(s, "navigate") && s.tool === "select" && !s.backgroundUnlocked);
+  const enabled = useStore((s) => s.tool === "select" && !s.backgroundUnlocked && !s.scenePending);
   const iconScale = 1 / (cameraScale * transform.scale);
   return (
     <Group ref={(node) => registerNode("scene-map", node)}
@@ -79,8 +71,8 @@ export function SceneLinkPins({ transform }: { transform: BackgroundTransform })
       {scenes.filter((s) => links[s.id]).map((s) => (
         <Label key={s.id} x={links[s.id].x} y={links[s.id].y}
           scaleX={iconScale} scaleY={iconScale} rotation={-transform.rotation}
-          onClick={(e) => { if (e.evt.button === 0) openScene(s.id); }}
-          onTap={() => openScene(s.id)}>
+          onClick={(e) => { if (e.evt.button === 0) wsClient.navigate("view", s.id); }}
+          onTap={() => wsClient.navigate("view", s.id)}>
           <Tag fill="#243955" stroke="#a7d8ff" strokeWidth={1} cornerRadius={4}
             pointerDirection="down" pointerWidth={9} pointerHeight={7} />
           <Text text={s.name.length > 26 ? s.name.slice(0, 25) + "…" : s.name}

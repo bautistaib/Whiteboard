@@ -1,7 +1,7 @@
 import type Konva from "konva";
 import { useEffect, useState } from "react";
 import { uploadImage } from "../api";
-import { BADGE_PRESETS, useStore } from "../store";
+import { BADGE_PRESETS, isCurrentScene, useStore } from "../store";
 import { canModifyObject, useCanModify } from "../objectAccess";
 import { wsClient } from "../ws";
 import { prefixOf, duplicateTokens } from "../pages/BoardPage";
@@ -86,12 +86,14 @@ export default function TokenContextMenu() {
       for (const n of nodes) {
         const url = n.toDataURL({ pixelRatio: 1 });
         const imgEl = await loadImage(url);
+        if (!isCurrentScene(st.sceneRevision)) return;
         const r = n.getClientRect();
         ctx.drawImage(imgEl, r.x - minX + pad, r.y - minY + pad);
       }
       const blob: Blob = await new Promise((resolve) =>
         canvas.toBlob((b) => resolve(b!), "image/png"),
       );
+      if (!isCurrentScene(st.sceneRevision)) return;
       const tokenName = window.prompt("Nombre del personaje:", "Dibujo") ?? "Dibujo";
       const uploaded = await uploadImage(token, blob, {
         kind: "token",
@@ -99,7 +101,7 @@ export default function TokenContextMenu() {
         filename: "dibujo.png",
       });
       const current = useStore.getState();
-      if (current.sceneId !== st.sceneId || !ids.every((id) => canModifyObject(current.objects[id], current))) return;
+      if (!isCurrentScene(st.sceneRevision) || !ids.every((id) => canModifyObject(current.objects[id], current))) return;
       wsClient.send("token.add", {
         id: crypto.randomUUID(),
         data: {
@@ -122,7 +124,7 @@ export default function TokenContextMenu() {
       }
     } finally {
       setBusy(false);
-      close();
+      if (isCurrentScene(st.sceneRevision) && useStore.getState().contextMenu === menu) close();
     }
   };
 

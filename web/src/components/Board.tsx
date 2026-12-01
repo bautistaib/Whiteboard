@@ -8,7 +8,7 @@ import { simplifyRdp } from "../draw/simplify";
 import { MAX_SPRAY_POINTS, sprayAlong } from "../draw/spray";
 import { gridFromConfig } from "../grid";
 import { createImageClipboard } from "../imageClipboard";
-import { hasPermission, useStore, type SceneObj, type Tool } from "../store";
+import { hasPermission, isCurrentScene, useStore, type SceneObj, type Tool } from "../store";
 import { canModifyObject } from "../objectAccess";
 import { sendThrottled, wsClient } from "../ws";
 import AoELayer from "./AoELayer";
@@ -98,6 +98,8 @@ export default function Board() {
   const setSelection = useStore((s) => s.setSelection);
   const setContextMenu = useStore((s) => s.setContextMenu);
   const snapshotReceived = useStore((s) => s.snapshotReceived);
+  const changingScene = useStore((s) => !!s.scenePending);
+  const revision = useStore((s) => s.sceneRevision);
   const textEdit = useStore((s) => s.textEdit);
   const setTextEdit = useStore((s) => s.setTextEdit);
   const canEditText = useStore((s) => !s.textEdit?.editId || canModifyObject(s.objects[s.textEdit.editId], s));
@@ -143,7 +145,10 @@ export default function Board() {
   // el stage queda registrado para la exportación a PNG (Toolbar)
   useEffect(() => {
     registerNode("stage", stageRef.current);
-    return () => registerNode("stage", null);
+    return () => {
+      if (longPressTimer.current !== null) window.clearTimeout(longPressTimer.current);
+      registerNode("stage", null);
+    };
   }, []);
 
   const worldPos = (): Point => {
@@ -156,6 +161,7 @@ export default function Board() {
   };
 
   const applyCamera = (cam: { x: number; y: number; scale: number }, fromUser: boolean) => {
+    if (!isCurrentScene(revision)) return;
     setCamera(cam);
     if (fromUser) {
       if (followDm) setFollowDm(false);
@@ -269,6 +275,7 @@ export default function Board() {
       // la opacidad se hornea en el PNG; data.opacity queda en su default
       const out = await maskToPngBlob(mask, img.width, img.height, st.drawColor, st.drawOpacity);
       if (!out || out.count < 100) return; // área ínfima: probablemente misclick
+      if (!isCurrentScene(st.sceneRevision)) return;
       // kind "fill": conserva el tamaño (≤4096 px) y el alfa, pero NO se
       // lista como mapa en la biblioteca (son artefactos de dibujo)
       const up = await uploadImage(st.token, out.blob, {
@@ -276,6 +283,7 @@ export default function Board() {
         name: "relleno",
         filename: "relleno.png",
       });
+      if (!isCurrentScene(st.sceneRevision)) return;
       const scale = stage.scaleX();
       const data = {
         url: `/assets/${up.filename}`,
@@ -514,6 +522,7 @@ export default function Board() {
   };
 
   const onPointerUp = (e: Konva.KonvaEventObject<PointerEvent>) => {
+    if (!isCurrentScene(revision)) return;
     measureDragging.current = false;
     if (rightPan.current) {
       if (!rightPan.current.moved && e.evt.type === "pointerup" && e.evt.button === 2) {
@@ -877,6 +886,7 @@ export default function Board() {
   };
 
   const commitTextEdit = (value: string) => {
+    if (!isCurrentScene(revision)) return;
     const te = useStore.getState().textEdit;
     setTextEdit(null);
     if (!te) return;
@@ -903,7 +913,7 @@ export default function Board() {
   const onTouchStart = () => {
     if (longPressTimer.current) window.clearTimeout(longPressTimer.current);
     longPressTimer.current = window.setTimeout(() => {
-      wsClient.send("ping", worldPos());
+      if (stageRef.current && isCurrentScene(revision)) wsClient.send("ping", worldPos());
     }, 550);
   };
   const onTouchMoveOrEnd = () => {
@@ -1012,7 +1022,7 @@ export default function Board() {
         </Layer>
       </Stage>
       <SceneLinkPlacement />
-      {!snapshotReceived && <div className="board-loading">Cargando escena…</div>}
+      {(!snapshotReceived || changingScene) && <div className="board-loading">Cargando escena…</div>}
       {clipboardError && (
         <div className="clipboard-error" role="alert">
           {clipboardError}

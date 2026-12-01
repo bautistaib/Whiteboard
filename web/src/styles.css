@@ -240,7 +240,7 @@ select {
   align-items: center;
   gap: 8px;
 }
-.roster-summary, .roster-status {
+.roster-summary, .roster-status, .roster-scene {
   color: var(--muted);
   font-size: 12px;
 }
@@ -483,14 +483,34 @@ button.full {
   align-items: center;
   overflow-x: auto;
 }
-.scene-tabs.player {
-  color: var(--muted);
-  font-size: 14px;
+.scene-gather {
+  white-space: nowrap;
+}
+.scene-notice {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px var(--shadow);
+  font-size: 13px;
 }
 .scene-tab {
   padding: 4px 10px;
   font-size: 13px;
   white-space: nowrap;
+}
+.scene-tab-item {
+  display: inline-flex;
+  align-items: center;
 }
 .scene-tab.active {
   background: var(--accent);

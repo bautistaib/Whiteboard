@@ -60,12 +60,12 @@ Whiteboard/
 Server-autoritativo, snapshot + deltas (sin CRDT):
 
 1. Cliente conecta a `/ws/<token>?name=&clientId=` → server resuelve `(campaña, rol)` desde el token.
-2. Server envía `scene.snapshot` (escena activa: grilla, fondo, todos los objetos, usuarios, biblioteca). El DM recibe además `tunnel.url`.
-3. De ahí en más, **ops**: el cliente envía `{type, opId(uuid), payload}`; el server valida permisos, aplica, persiste (dirty) y **broadcastea a toda la sala incluido el emisor** (ack implícito), con `seq` monotónico por sala.
+2. El servidor envía `scene.snapshot` con la grilla, el fondo y los objetos de la vista del participante. Incluye también los usuarios y la biblioteca de la campaña. Con permiso de invitación se recibe además `tunnel.url`.
+3. Para una operación del tablero el cliente envía `{type, opId, sceneId, payload}`. El servidor valida la escena y los permisos, aplica la operación y envía el resultado a los clientes que ven esa escena, incluido el emisor. El contador `seq` es por campaña.
 4. **Optimistic updates solo para drags propios** (fluidez); el resto espera el broadcast.
 5. Reconexión: backoff exponencial; al reconectar llega snapshot fresco que **pisa el estado local**; las ops se encolan hasta que llega el snapshot (nunca se envían antes).
 6. Creates llevan uuid generado por el cliente → retries idempotentes.
-7. **La escena activa se re-resuelve en cada mensaje** (`state.active_scene`), no se ata a la conexión: un `scene.switch` del DM no puede dejar conexiones operando sobre la escena vieja.
+7. La vista personal se resuelve en el servidor por campaña, navegador y rol. La elección sobrevive a una reconexión mientras la sala siga en memoria. `scenes[].isActive` identifica la escena predeterminada de la campaña y `scene.id` la que se está mostrando.
 8. Cierres fatales: `4401` (token inválido) y `4409` (campaña borrada / sin escena activa) **no se reconectan**; el cliente muestra el motivo.
 
 ### Catálogo de ops
@@ -90,7 +90,9 @@ Objetos (persisten, entran al undo):
 
 Límite de tamaño: el server rechaza cualquier op cuyo payload JSON supere **256 KB** (`MAX_PAYLOAD_BYTES` en `ops.py`).
 
-El DM gestiona las escenas con `scene.switch/create/rename/delete/setGrid/setBackground/setLink/removeLink`. Estas operaciones quedan fuera del undo. `switch` manda un snapshot a toda la sala y las demás envían `scene.update`. `delete` elimina los objetos de la escena y los marcadores que apuntaban a ella. La escena activa y la última están protegidas.
+Cualquier participante puede enviar `scene.view` con el destino en `payload.sceneId` para cambiar su vista. `scene.gather` requiere el permiso `navigate` y reúne a la campaña en la escena actual del emisor. La escena queda guardada como predeterminada. El servidor mantiene `scene.switch` como operación de reunión para clientes anteriores, con el mismo permiso. Los cambios de vista entregan un snapshot y quedan fuera del undo.
+
+Las operaciones de administración son `scene.create/rename/delete/setGrid/setBackground/setLink/removeLink`. Borrar una escena elimina sus objetos y los marcadores que apuntaban a ella. Los participantes que la estaban viendo reciben la escena predeterminada. Esta última queda protegida frente al borrado.
 
 `scene.setLink` toma `sceneId`, `targetId`, `x` e `y`. Las coordenadas son locales al fondo, de modo que los marcadores acompañan su escala, posición y rotación. El servidor persiste los destinos en `grid_config_json.sceneLinks` y los entrega en `scene.links` para mantenerlos fuera de los ajustes predeterminados de grilla. `scene.setGrid` admite la grilla entera de clientes anteriores y parches parciales con `patch`. Los parches de `backgroundTransform` combinan los campos de posición, rotación, escala y opacidad.
 
@@ -120,7 +122,7 @@ Cada WebSocket informa si su pestaña está visible al conectar y en cada `visib
 - El token determina el rol base. Los jugadores pueden dibujar, crear tokens, subir imágenes y editar sus objetos. La regla `playersMoveAny` permite editar tokens de otros y la controla el DM.
 - `permissions.py` resuelve los permisos efectivos para REST y WebSocket usando la campaña y una cookie HttpOnly persistente. El DM concede o quita un permiso con `permissions.set` y el servidor confirma mediante `permissions.update`. El snapshot incluye los permisos propios. Solo el DM recibe la lista de participantes administrables, incluidos quienes tienen permisos y ya se desconectaron.
 - Los permisos se guardan en `DATA_DIR/permissions/<campaign_id>.json` por reemplazo atómico. Se aplican al volver a conectar desde el mismo navegador y dominio. La validación de operaciones, batches y undo/redo usa los permisos vigentes.
-- `scenes` permite crear, renombrar y borrar escenas. `navigate` cambia la escena activa. `maps` habilita mapas, marcadores y grilla. `objects` habilita la edición de objetos ajenos. `library` permite borrar recursos ajenos, `camera` transmitir la vista, `invite` obtener el enlace de jugador y `deleteCampaign` eliminar esa campaña. Para guardar la grilla predeterminada de la instalación se requiere un token de DM.
+- `scenes` permite crear, renombrar y borrar escenas. `navigate` permite reunir a todos en la escena del emisor. `maps` habilita mapas, marcadores y grilla. `objects` habilita la edición de objetos ajenos. `library` permite borrar recursos ajenos, `camera` transmitir la vista dentro de la misma escena, `invite` obtener el enlace de jugador y `deleteCampaign` eliminar esa campaña. Para guardar la grilla predeterminada de la instalación se requiere un token de DM.
 - Los nuevos assets guardan el identificador del navegador y el nombre visible en la columna existente `uploaded_by`. Los assets antiguos conservan su nombre y su borrado requiere DM o `library`. Los objetos nuevos y las pilas de undo usan una identidad de navegador por campaña y rol. Los objetos históricos siguen reconociendo su `clientId` original.
 
 ### Heurísticas para features de dibujo (leer antes de agregar herramientas)
@@ -153,7 +155,7 @@ Cada WebSocket informa si su pestaña está visible al conectar y en cada `visib
 ### Undo por usuario
 
 - `ops.compute_inverse()` genera la inversa **antes** de aplicar: crear→borrar, borrar→recrear con snapshot, mover→mover de vuelta, editar→`restore` con snapshot completo previo.
-- Cada pila agrupa hasta 50 inversas por campaña, navegador y rol. El servidor deriva `objectOwnerId` de la cookie HttpOnly, asigna ese dueño a las altas y lo comunica en el snapshot y las operaciones. La presencia sigue usando `clientId`. Los objetos anteriores conservan su dueño histórico por `clientId`. Una conexión directa al WebSocket recibe la cookie en el handshake si todavía le falta.
+- Deshacer y rehacer operan sobre los cambios propios en la escena visible. Cada pila guarda hasta 50 operaciones entre todas las escenas de esa persona en la campaña. Cambiar de escena conserva el historial. El servidor deriva `objectOwnerId` de la cookie HttpOnly, asigna ese dueño a las altas y lo comunica en el snapshot y las operaciones. La presencia sigue usando `clientId`. Los objetos anteriores conservan su dueño histórico por `clientId`. Una conexión directa al WebSocket recibe la cookie en el handshake si todavía le falta.
 - Deshacer y rehacer verifican los permisos actuales también en cada paso de un lote. Restaurar un borrado conserva el dueño original. Si un paso del lote perdió permiso, se revierte el lote completo.
 - Ctrl+Z aplica la inversa como **op nueva broadcasteada** (no es rollback global).
 - Conflictos (semántica deliberadamente simple): objeto ausente → se descarta esa inversa y se sigue con la anterior; otro lo modificó después → la inversa pisa (last-writer-wins). Las descartadas se loguean.

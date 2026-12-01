@@ -2,7 +2,7 @@ import type Konva from "konva";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Arrow, Circle, Ellipse, Group, Image as KImage, Layer, Line, Rect, Shape, Text } from "react-konva";
 import { dashPattern, withAlpha } from "../draw/style";
-import { sortedObjects, useStore, type SceneObj } from "../store";
+import { isCurrentScene, sortedObjects, useStore, type SceneObj } from "../store";
 import { canModifyObject, useCanModify } from "../objectAccess";
 import { sendThrottled, wsClient } from "../ws";
 import { prefixOf } from "../pages/BoardPage";
@@ -200,6 +200,7 @@ export function useObjectHandlers(
   groupStart?: React.MutableRefObject<Record<string, { x: number; y: number }>>,
 ) {
   const tool = useStore((s) => s.tool);
+  const revision = useStore((s) => s.sceneRevision);
   const canModify = useCanModify(obj);
   const selection = useStore((s) => s.selection);
   const setSelection = useStore((s) => s.setSelection);
@@ -261,7 +262,7 @@ export function useObjectHandlers(
   };
 
   const onDragMove = (e: Konva.KonvaEventObject<DragEvent>) => {
-    if (!canModifyObject(obj)) return;
+    if (!isCurrentScene(revision) || !canModifyObject(obj)) return;
     const pos = e.target.position();
     if (moveGroup(pos, false)) return;
     updateObjectLocal(obj.id, { x: pos.x, y: pos.y });
@@ -277,7 +278,7 @@ export function useObjectHandlers(
   };
 
   const onDragEnd = (e: Konva.KonvaEventObject<DragEvent>) => {
-    if (!canModifyObject(obj)) return;
+    if (!isCurrentScene(revision) || !canModifyObject(obj)) return;
     const pos = e.target.position();
     if (moveGroup(pos, true)) return;
     updateObjectLocal(obj.id, { x: pos.x, y: pos.y });
