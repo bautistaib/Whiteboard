@@ -9,7 +9,7 @@ import { MAX_SPRAY_POINTS, sprayAlong } from "../draw/spray";
 import { gridFromConfig } from "../grid";
 import { createImageClipboard } from "../imageClipboard";
 import { hasPermission, isCurrentScene, useStore, type SceneObj, type Tool } from "../store";
-import { canModifyObject } from "../objectAccess";
+import { canEditTokenHealth, canModifyObject } from "../objectAccess";
 import { sendThrottled, wsClient } from "../ws";
 import AoELayer from "./AoELayer";
 import BackgroundLayer from "./BackgroundLayer";
@@ -334,7 +334,7 @@ export default function Board() {
     const id = target.findAncestor(".scene-object", true)?.id();
     const st = useStore.getState();
     const obj = id && st.objects[id];
-    if (obj && canModifyObject(obj, st)) {
+    if (obj && (canModifyObject(obj, st) || canEditTokenHealth(obj, st.role))) {
       setContextMenu({ objId: obj.id, x, y });
     }
   };

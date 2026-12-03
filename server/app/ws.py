@@ -106,14 +106,20 @@ async def send(conn: Connection, msg: dict[str, Any]) -> None:
     await conn.ws.send_text(json.dumps(msg))
 
 
-async def broadcast(room: Room, msg: dict[str, Any], *, scene_id: str | None = None) -> None:
+async def broadcast(
+    room: Room, msg: dict[str, Any], *, scene_id: str | None = None,
+    player_msg: dict[str, Any] | None = None,
+) -> None:
     dead: list[Connection] = []
     text = json.dumps({**msg, "sceneId": scene_id} if scene_id is not None else msg)
+    player_text = text
+    if player_msg is not None:
+        player_text = json.dumps({**player_msg, "sceneId": scene_id} if scene_id is not None else player_msg)
     for conn in list(room.conns):
         if scene_id is not None and conn.scene_id != scene_id:
             continue
         try:
-            await conn.ws.send_text(text)
+            await conn.ws.send_text(text if conn.role == "dm" else player_text)
         except Exception:  # noqa: BLE001
             dead.append(conn)
     for conn in dead:
@@ -181,6 +187,9 @@ async def broadcast_presence(room: Room) -> None:
 
 
 def _object_json(obj: db.SceneObject, conn: Connection) -> dict[str, Any]:
+    data = json.loads(obj.data_json)
+    if obj.type == "token" and conn.role != "dm" and not (data.get("health") or {}).get("visible"):
+        data.pop("health", None)
     return {
         "id": obj.id,
         "type": obj.type,
@@ -188,7 +197,7 @@ def _object_json(obj: db.SceneObject, conn: Connection) -> dict[str, Any]:
         "objectOwnerId": obj.owner,
         # Clientes anteriores comparan owner con su propio clientId al reconectar.
         "owner": conn.client_id if obj.owner == conn.object_owner_id else obj.owner,
-        "data": json.loads(obj.data_json),
+        "data": data,
     }
 
 
@@ -468,11 +477,16 @@ async def dispatch_board(conn: Connection, room: Room, scene: db.Scene, op_type:
     # ---- ops normales -----------------------------------------------------
     ops.check_payload_size(payload)
     if op_type == "batch":
-        inverse = ops.apply_batch(state, conn.role, conn.object_owner_id, scene, payload, conn.can, conn.client_id)
+        wire_ops: list[dict[str, Any]] = []
+        inverse = ops.apply_batch(
+            state, conn.role, conn.object_owner_id, scene, payload, conn.can, conn.client_id, wire_ops=wire_ops,
+        )
+        operation = {"type": "batch", "payload": {"ops": wire_ops}}
     else:
         ops.validate(state, conn.role, conn.object_owner_id, scene, op_type, payload, conn.can, conn.client_id)
         inverse = ops.compute_inverse(state, scene, op_type, payload)
-        ops.apply(state, scene, conn.object_owner_id, op_type, payload)
+        ops.apply(state, scene, conn.object_owner_id, op_type, payload, role=conn.role)
+        operation = ops.wire_operation(state, op_type, payload)
     undo_manager.push_undo(conn.campaign_id, conn.object_owner_id, inverse, scene.id)
 
     prefix = op_type.split(".", 1)[0]
@@ -480,40 +494,46 @@ async def dispatch_board(conn: Connection, room: Room, scene: db.Scene, op_type:
         await broadcast_scene_state(room, scene, op_type, payload, conn, op_id)
         return
 
-    # Normalización del broadcast
-    bcast_type, bcast_payload = op_type, payload
-    if op_type.endswith(".duplicate"):
-        new_id = payload["newId"]
-        obj = state.objects[new_id]
-        bcast_type = op_type.replace(".duplicate", ".add")
-        bcast_payload = {
-            "id": new_id,
-            "z_index": obj.z_index,
-            "data": json.loads(obj.data_json),
-        }
-    elif op_type.endswith(".setVariant"):
-        obj = state.objects[payload["id"]]
-        bcast_payload = {
-            "id": payload["id"],
-            "variantId": payload["variantId"],
-            "data": json.loads(obj.data_json),
-        }
+    await broadcast_operation(conn, room, scene, operation, op_id)
 
+
+def _player_operation(operation: dict[str, Any]) -> dict[str, Any]:
+    op_type, payload = operation["type"], operation["payload"]
+    if op_type == "batch":
+        return {"type": "batch", "payload": {"ops": [_player_operation(sub) for sub in payload["ops"]]}}
+    if op_type not in ("token.health", "token.hp", "token.add"):
+        return operation
+    health = payload.get("data", {}).get("health") if op_type == "token.add" else payload.get("health")
+    if op_type == "token.add" and health is None:
+        return operation
+    # En un batch, el estado final también debe ser público para difundir sus valores intermedios.
+    obj = state.objects.get(payload["id"])
+    final = (json.loads(obj.data_json).get("health") or {}) if obj and obj.type == "token" else {}
+    if final.get("visible"):
+        if op_type == "token.hp":
+            # Un ajuste del DM puede haberse aplicado mientras la barra estaba oculta.
+            return {"type": op_type, "payload": {"id": payload["id"], "current": final["current"]}}
+        if health and health["visible"]:
+            return operation
+    if op_type == "token.add":
+        data = dict(payload["data"])
+        data.pop("health", None)
+        return {"type": op_type, "payload": {**payload, "data": data}}
+    return {"type": "token.health", "payload": {"id": payload["id"], "health": None}}
+
+
+async def broadcast_operation(
+    conn: Connection, room: Room, scene: db.Scene, operation: dict[str, Any], op_id: Any,
+) -> None:
+    metadata = {
+        "opId": op_id, "author": conn.name, "clientId": conn.client_id,
+        "objectOwnerId": conn.object_owner_id, "seq": room.next_seq(),
+    }
     await broadcast(
         room,
-        {
-            "type": "op",
-            "op": {
-                "type": bcast_type,
-                "opId": op_id,
-                "payload": bcast_payload,
-                "author": conn.name,
-                "clientId": conn.client_id,
-                "objectOwnerId": conn.object_owner_id,
-                "seq": room.next_seq(),
-            },
-        },
+        {"type": "op", "op": {**operation, **metadata}},
         scene_id=scene.id,
+        player_msg={"type": "op", "op": {**_player_operation(operation), **metadata}},
     )
 
 
@@ -622,26 +642,11 @@ async def handle_undo_redo(
 ) -> None:
     inverse = ops.undo_step(
         state, scene, undo_manager, conn.campaign_id, conn.object_owner_id, kind,
-        conn.can("objects"), conn.client_id, scene.id
+        conn.can("objects"), conn.client_id, scene.id, role=conn.role,
     )
     if inverse is None:
         return
-    await broadcast(
-        room,
-        {
-            "type": "op",
-            "op": {
-                "type": inverse["type"],
-                "opId": None,
-                "payload": inverse["payload"],
-                "author": conn.name,
-                "clientId": conn.client_id,
-                "objectOwnerId": conn.object_owner_id,
-                "seq": room.next_seq(),
-            },
-        },
-        scene_id=scene.id,
-    )
+    await broadcast_operation(conn, room, scene, inverse, None)
 
 
 async def change_views(room: Room, tabs: list[Connection], scene_id: str, reason: str,

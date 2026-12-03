@@ -68,9 +68,11 @@ export function createImageClipboard(
   const addImages = (images: ClipboardImage[]) => {
     if (!images.length) return;
     const st = useStore.getState();
-    const ops = images.map(({ type, data }) => ({
-      type: `${type}.add`, payload: { id: crypto.randomUUID(), data },
-    }));
+    const ops = images.map(({ type, data }) => {
+      const copied = { ...data };
+      if (type === "token" && st.role !== "dm") delete copied.health;
+      return { type: `${type}.add`, payload: { id: crypto.randomUUID(), data: copied } };
+    });
     // Se espera el eco autoritativo; no quedan objetos fantasma ante un rechazo.
     wsClient.send("batch", { ops });
     st.setTool("select");

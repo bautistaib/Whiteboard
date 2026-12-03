@@ -2,12 +2,16 @@ import type Konva from "konva";
 import { useRef } from "react";
 import { Group, Image as KImage, Layer, Rect, Text } from "react-konva";
 import { gridFromConfig } from "../grid";
-import { isCurrentScene, sortedObjects, useStore, type SceneObj } from "../store";
+import { isCurrentScene, sortedObjects, useStore, type SceneObj, type TokenHealth } from "../store";
 import { sendThrottled, wsClient } from "../ws";
 import { useAssetImage } from "./useImage";
 import { eraseJustDragged } from "./eraseFlag";
 import { registerNode } from "./nodeRegistry";
-import { canModifyObject, useCanModify } from "../objectAccess";
+import { canEditTokenHealth, canModifyObject, useCanModify } from "../objectAccess";
+
+function stopHealthPress(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
+  if (!("button" in e.evt) || e.evt.button === 0) e.cancelBubble = true;
+}
 
 /** Capa de tokens (tope de la pila de capas). */
 export default function TokenLayer() {
@@ -33,6 +37,7 @@ function Token({
   groupStart: React.MutableRefObject<Record<string, { x: number; y: number }>>;
 }) {
   const tool = useStore((s) => s.tool);
+  const role = useStore((s) => s.role);
   const revision = useStore((s) => s.sceneRevision);
   const selected = useStore((s) => s.selection.includes(obj.id));
   const selection = useStore((s) => s.selection);
@@ -45,7 +50,11 @@ function Token({
   const assets = useStore((s) => s.library.assets);
 
   const d = obj.data;
+  const health: TokenHealth | undefined = d.health;
   const sizePx = (d.size_cells ?? 1) * gridConfig.cellSize;
+  const barWidth = Math.max(44, sizePx * 0.85);
+  const healthRatio = health ? health.current / health.max : 0;
+  const healthColor = healthRatio > 0.5 ? "#26754a" : healthRatio > 0.25 ? "#855408" : "#a63041";
   const asset = assets.find((a) => a.id === d.asset_id);
   const img = useAssetImage(asset?.filename);
 
@@ -66,6 +75,16 @@ function Token({
     if (tool !== "select") return;
     if (e.evt.shiftKey) toggleSelected(obj.id);
     else if (!selected) setSelection([obj.id]);
+  };
+
+  const openHealthEditor = (e: Konva.KonvaEventObject<Event>) => {
+    if ("button" in e.evt && e.evt.button !== 0) return;
+    e.cancelBubble = true;
+    const st = useStore.getState();
+    const current = st.objects[obj.id];
+    if (isCurrentScene(revision) && current?.data.health && canEditTokenHealth(current, st.role)) {
+      st.setContextMenu({ objId: obj.id, view: "health" });
+    }
   };
 
   const onDragStart = () => {
@@ -180,6 +199,30 @@ function Token({
           shadowColor="#000"
           shadowBlur={3}
         />
+      )}
+      {health && (health.visible || role === "dm") && (
+        <Group rotation={-(d.rotation ?? 0)}>
+          <Group
+            x={-barWidth / 2} y={-sizePx / 2 - 18}
+            onPointerDown={stopHealthPress}
+            onMouseDown={stopHealthPress}
+            onTouchStart={stopHealthPress}
+            onClick={openHealthEditor}
+            onTap={openHealthEditor}
+          >
+            <Rect width={barWidth} height={14} cornerRadius={3} fill="#1a1e25" />
+            <Rect x={1} y={1} width={(barWidth - 2) * healthRatio} height={12} cornerRadius={2}
+              fill={healthColor} listening={false} />
+            <Rect
+              width={barWidth} height={14} cornerRadius={3}
+              stroke={health.visible ? "#c5cbd4" : "#c5a3ff"} strokeWidth={1}
+              dash={health.visible ? undefined : [3, 2]}
+              listening={false}
+            />
+            <Text width={barWidth} height={14} text={`${health.current}/${health.max}`}
+              fill="#fff" fontSize={11} align="center" verticalAlign="middle" listening={false} />
+          </Group>
+        </Group>
       )}
       {badges.map((b, i) => (
         <Text

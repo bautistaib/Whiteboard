@@ -2,11 +2,12 @@ import type Konva from "konva";
 import { useEffect, useState } from "react";
 import { uploadImage } from "../api";
 import { BADGE_PRESETS, isCurrentScene, useStore } from "../store";
-import { canModifyObject, useCanModify } from "../objectAccess";
+import { canEditTokenHealth, canModifyObject, useCanModify } from "../objectAccess";
 import { wsClient } from "../ws";
 import { prefixOf, duplicateTokens } from "../pages/BoardPage";
 import { getNode } from "./nodeRegistry";
 import { objectBounds } from "./objectBounds";
+import TokenHealthDialog from "./TokenHealthDialog";
 
 // tipos que se pueden fusionar en un dibujo compuesto (group)
 const MERGEABLE = new Set(["path", "shape", "text", "group", "image"]);
@@ -26,13 +27,16 @@ export default function TokenContextMenu() {
   const objects = useStore((s) => s.objects);
   const library = useStore((s) => s.library);
   const token = useStore((s) => s.token);
+  const role = useStore((s) => s.role);
   const setContextMenu = useStore((s) => s.setContextMenu);
   const [showVariants, setShowVariants] = useState(false);
   const [showBadges, setShowBadges] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const obj = menu ? objects[menu.objId] : undefined;
-  const allowed = useCanModify(obj);
+  const canModify = useCanModify(obj);
+  const canEditHealth = canEditTokenHealth(obj, role);
+  const allowed = menu?.view === "health" ? canEditHealth : canModify || canEditHealth;
   useEffect(() => {
     if (menu && !allowed) setContextMenu(null);
     if (!menu || !allowed) {
@@ -182,6 +186,23 @@ export default function TokenContextMenu() {
 
   const badges: { emoji: string; label: string; color: string }[] = d.badges ?? [];
 
+  if (menu.view === "health") {
+    return (
+      <TokenHealthDialog
+        key={obj.id}
+        name={d.name}
+        health={d.health}
+        configure={role === "dm"}
+        onSave={(health) => role === "dm"
+          ? send("token.health", { id: obj.id, health })
+          : send("token.hp", { id: obj.id, current: health.current })}
+        onAdjust={(delta) => send("token.hp", { id: obj.id, delta })}
+        onRemove={() => send("token.health", { id: obj.id, health: null })}
+        onClose={close}
+      />
+    );
+  }
+
   return (
     <div className="context-overlay" onClick={close} onContextMenu={(e) => e.preventDefault()}>
       <div
@@ -189,7 +210,15 @@ export default function TokenContextMenu() {
         style={{ left: menu.x, top: menu.y }}
         onClick={(e) => e.stopPropagation()}
       >
-        {obj.type === "token" && (
+        {canEditHealth && (
+          <button
+            type="button" className="menu-item health-menu-item"
+            onClick={() => setContextMenu({ objId: obj.id, view: "health" })}
+          >
+            {d.health ? "Editar vida" : "Agregar barra de vida"}
+          </button>
+        )}
+        {canModify && obj.type === "token" && (
           <>
             {variants.length > 1 && (
               <div className="menu-item" onClick={() => setShowVariants(!showVariants)}>
@@ -311,36 +340,40 @@ export default function TokenContextMenu() {
             {busy ? "Convirtiendo…" : "Convertir en token"}
           </div>
         )}
-        <div
-          className="menu-item"
-          onClick={() => {
-            const zs = Object.values(objects).map((o) => o.z);
-            const maxZ = zs.length ? Math.max(...zs) : 0;
-            if (obj.z < maxZ)
-              send(`${prefixOf(obj.type)}.reorder`, { id: obj.id, z_index: maxZ + 1 });
-            else close();
-          }}
-        >
-          Traer al frente
-        </div>
-        <div
-          className="menu-item"
-          onClick={() => {
-            const zs = Object.values(objects).map((o) => o.z);
-            const minZ = zs.length ? Math.min(...zs) : 0;
-            if (obj.z > minZ)
-              send(`${prefixOf(obj.type)}.reorder`, { id: obj.id, z_index: minZ - 1 });
-            else close();
-          }}
-        >
-          Enviar al fondo
-        </div>
-        <div
-          className="menu-item danger"
-          onClick={() => send(`${prefixOf(obj.type)}.remove`, { id: obj.id })}
-        >
-          Eliminar
-        </div>
+        {canModify && (
+          <>
+            <div
+              className="menu-item"
+              onClick={() => {
+                const zs = Object.values(objects).map((o) => o.z);
+                const maxZ = zs.length ? Math.max(...zs) : 0;
+                if (obj.z < maxZ)
+                  send(`${prefixOf(obj.type)}.reorder`, { id: obj.id, z_index: maxZ + 1 });
+                else close();
+              }}
+            >
+              Traer al frente
+            </div>
+            <div
+              className="menu-item"
+              onClick={() => {
+                const zs = Object.values(objects).map((o) => o.z);
+                const minZ = zs.length ? Math.min(...zs) : 0;
+                if (obj.z > minZ)
+                  send(`${prefixOf(obj.type)}.reorder`, { id: obj.id, z_index: minZ - 1 });
+                else close();
+              }}
+            >
+              Enviar al fondo
+            </div>
+            <div
+              className="menu-item danger"
+              onClick={() => send(`${prefixOf(obj.type)}.remove`, { id: obj.id })}
+            >
+              Eliminar
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

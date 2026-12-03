@@ -77,6 +77,8 @@ Objetos (persisten, entran al undo):
 | `token.add` | `{id, data}` | data: x, y, asset_id, character_id, active_variant_id, size_cells, name, show_name, rotation, badges |
 | `token.move` | `{id, x, y}` | throttled ~30 Hz en drag; posición final garantizada al soltar |
 | `token.update` | `{id, patch}` | merge sobre data |
+| `token.health` | `{id, health}` | El DM configura `{current, max, visible}` o quita la barra con `null`. |
+| `token.hp` | `{id, current}` o `{id, delta}` | Edita la vida actual. El DM puede editar barras ocultas. Un ajuste se aplica al valor vigente, con límites de 0 y la vida máxima. Se difunde el resultado absoluto. |
 | `token.remove` | `{id}` | |
 | `token.duplicate` | `{id, newId, x, y}` | broadcast normalizado como `token.add` |
 | `token.setVariant` | `{id, variantId}` | server resuelve asset_id/size_cells de la variante |
@@ -120,6 +122,7 @@ Cada WebSocket informa si su pestaña está visible al conectar y en cada `visib
 ### Permisos
 
 - El token determina el rol base. Los jugadores pueden dibujar, crear tokens, subir imágenes y editar sus objetos. La regla `playersMoveAny` permite editar tokens de otros y la controla el DM.
+- Las barras de vida ocultas se omiten en los snapshots de jugadores y se envían como `health: null` al ocultarlas en vivo. Al duplicar o pegar tokens, el DM conserva la barra y los jugadores crean la copia sin barra.
 - `permissions.py` resuelve los permisos efectivos para REST y WebSocket usando la campaña y una cookie HttpOnly persistente. El DM concede o quita un permiso con `permissions.set` y el servidor confirma mediante `permissions.update`. El snapshot incluye los permisos propios. Solo el DM recibe la lista de participantes administrables, incluidos quienes tienen permisos y ya se desconectaron.
 - Los permisos se guardan en `DATA_DIR/permissions/<campaign_id>.json` por reemplazo atómico. Se aplican al volver a conectar desde el mismo navegador y dominio. La validación de operaciones, batches y undo/redo usa los permisos vigentes.
 - `scenes` permite crear, renombrar y borrar escenas. `navigate` permite reunir a todos en la escena del emisor. `maps` habilita mapas, marcadores y grilla. `objects` habilita la edición de objetos ajenos. `library` permite borrar recursos ajenos, `camera` transmitir la vista dentro de la misma escena, `invite` obtener el enlace de jugador y `deleteCampaign` eliminar esa campaña. Para guardar la grilla predeterminada de la instalación se requiere un token de DM.

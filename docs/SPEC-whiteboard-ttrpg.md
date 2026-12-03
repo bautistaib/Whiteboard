@@ -37,6 +37,7 @@ El DM puede delegar permisos individuales por campaña desde el tablero. Reunir 
 - Biblioteca de assets **por campaña**: se sube la imagen del personaje una vez y queda para siempre.
 - Arrastrar desde la biblioteca al canvas crea un token.
 - Token: imagen, nombre visible (toggle), tamaño en celdas (1x1, 2x2, etc.), dueño.
+- Barra de vida opcional por token, con vida actual entre cero y la máxima. El DM la agrega, la quita, fija el máximo y controla su visibilidad. Una barra oculta solo se muestra al DM. Cuando es visible, todos pueden editar la vida actual independientemente de los permisos de movimiento. El editor permite fijar el valor o sumarle y restarle una cantidad.
 - Rotar, redimensionar, eliminar.
 - **Personajes con formas (variantes):** varios assets pueden agruparse como un mismo personaje (caso: druida con transformaciones). Cada variante tiene label y tamaño en celdas propio. El token referencia al personaje + su forma activa; click derecho → "cambiar forma" abre una mini-galería y el swap es instantáneo, conservando posición, dueño y badges (el tamaño se adapta al de la variante). En la biblioteca, el personaje aparece como un solo item expandible.
 
@@ -123,6 +124,7 @@ character_variants(id, character_id, asset_id, label, size_cells, sort_order)
 objects(id, scene_id, type[token|path|shape|text|aoe|group|image], z_index, owner, data_json, updated_at)
 ```
 - Un token con formas guarda `character_id` + `active_variant_id` en su `data_json`.
+- Un token con barra de vida guarda `health: {current, max, visible}` en su `data_json`.
 - Un `group` es un dibujo compuesto: su `data_json` guarda `parts` (lista de {type, data} de paths/shapes/textos con coords relativas al origen del grupo). Se crea con "Fusionar selección".
 - Las pilas de undo viven solo en memoria (se pierden al reiniciar el server — aceptable).
 - `data_json` guarda geometría y props específicas por tipo. Flexible y suficiente a esta escala.

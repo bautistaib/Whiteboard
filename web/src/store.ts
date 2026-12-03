@@ -100,6 +100,12 @@ function initialFillTolerance(): number {
 
 export type Role = "dm" | "player";
 
+export interface TokenHealth {
+  current: number;
+  max: number;
+  visible: boolean;
+}
+
 export type LineStyle = "solid" | "dash";
 
 /** Modo de mezcla al renderizar (globalCompositeOperation de Konva). */
@@ -215,6 +221,10 @@ export function isCurrentScene(revision: number): boolean {
   return st.connected && !st.scenePending && st.sceneRevision === revision;
 }
 
+type ContextMenu =
+  | { objId: string; x: number; y: number; view?: never }
+  | { objId: string; view: "health" };
+
 interface BoardState {
   // sesión
   token: string;
@@ -285,7 +295,7 @@ interface BoardState {
   /** apertura del cono AoE (grados) */
   aoeAngle: number;
   selection: string[];
-  contextMenu: { objId: string; x: number; y: number } | null;
+  contextMenu: ContextMenu | null;
   measure: { ax: number; ay: number; bx: number; by: number } | null;
   /** editor de texto inline: worldX/worldY + valor; editId si edita uno existente */
   textEdit: { worldX: number; worldY: number; value: string; editId?: string } | null;
@@ -333,7 +343,7 @@ interface BoardState {
   setAoeAngle: (a: number) => void;
   setSelection: (ids: string[]) => void;
   toggleSelected: (id: string) => void;
-  setContextMenu: (m: { objId: string; x: number; y: number } | null) => void;
+  setContextMenu: (m: ContextMenu | null) => void;
   setMeasure: (m: BoardState["measure"]) => void;
   setTextEdit: (t: BoardState["textEdit"]) => void;
   setToolOptionsOpen: (v: boolean) => void;
@@ -496,9 +506,26 @@ export const useStore = create<BoardState>((set, get) => ({
       } else if (action === "update") {
         const o = objects[payload.id];
         if (o) objects[payload.id] = { ...o, data: { ...o.data, ...(payload.patch ?? {}) } };
+      } else if (type === "token.health") {
+        const o = objects[payload.id];
+        if (o) {
+          const data = { ...o.data };
+          if (payload.health === null) delete data.health;
+          else data.health = payload.health;
+          objects[payload.id] = { ...o, data };
+        }
+      } else if (type === "token.hp") {
+        const o = objects[payload.id];
+        if (o?.data.health) {
+          objects[payload.id] = { ...o, data: { ...o.data, health: { ...o.data.health, current: payload.current } } };
+        }
       } else if (action === "restore") {
         const o = objects[payload.id];
-        if (o) objects[payload.id] = { ...o, data: payload.data ?? {} };
+        if (o) {
+          const data = { ...payload.data };
+          if (o.type === "token" && o.data.health) data.health = o.data.health;
+          objects[payload.id] = { ...o, data };
+        }
       } else if (action === "reorder") {
         const o = objects[payload.id];
         if (o) objects[payload.id] = { ...o, z: payload.z_index };

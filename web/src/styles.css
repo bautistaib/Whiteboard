@@ -684,10 +684,77 @@ button.scene-link-placement {
   object-fit: cover;
   border-radius: 4px;
 }
+.health-menu-item {
+  width: 100%;
+  background: transparent;
+  border: 0;
+}
 .submenu {
   margin-left: 10px;
   border-left: 2px solid var(--border);
   margin-bottom: 4px;
+}
+
+.token-health-dialog {
+  width: min(360px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: 0 8px 24px var(--shadow);
+}
+.token-health-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+.token-health-content,
+.token-health-content form {
+  display: grid;
+  gap: 16px;
+}
+.token-health-dialog h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 18px;
+}
+.token-health-values {
+  display: flex;
+  gap: 12px;
+  align-items: end;
+}
+.token-health-values label {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.token-health-values input {
+  width: 100%;
+}
+.token-health-visibility {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.token-health-adjust {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.token-health-adjust button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.token-health-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: end;
+}
+.token-health-actions .error {
+  margin-right: auto;
 }
 
 /* ---- calibration panel ---- */

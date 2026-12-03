@@ -11,7 +11,6 @@ best-effort ante conflictos (objeto ausente → descartar; last-writer-wins).
 
 from __future__ import annotations
 
-import copy
 import json
 from collections.abc import Callable
 from typing import Any
@@ -37,6 +36,7 @@ MAX_PAYLOAD_BYTES = 256 * 1024
 
 # Límite de sub-ops por batch (spec cliente: 1–16).
 MAX_BATCH_OPS = 16
+MAX_HP = 2**53 - 1  # entero representable con precisión también en el cliente JS
 
 SCENE_PERMISSIONS = {
     "switch": "navigate", "gather": "navigate",
@@ -79,6 +79,20 @@ def _may_edit(scene: db.Scene, obj_type: str, owner: str, actor: str, manage_obj
     if manage_objects or _owns(owner, actor, legacy_id):
         return True
     return obj_type == "token" and GridConfig.from_dict(json.loads(scene.grid_config_json)).playersMoveAny
+
+
+def _valid_hp(value: Any, minimum: int, maximum: int) -> bool:
+    return type(value) is int and minimum <= value <= maximum
+
+
+def _validate_health(health: Any) -> None:
+    if not (
+        isinstance(health, dict) and health.keys() == {"current", "max", "visible"}
+        and type(health["visible"]) is bool
+        and _valid_hp(health["max"], 1, MAX_HP)
+        and _valid_hp(health["current"], 0, health["max"])
+    ):
+        raise OpError("La vida debe ser un entero entre 0 y la vida máxima.")
 
 
 def validate(
@@ -136,7 +150,17 @@ def validate(
         if existing and (existing.scene_id != scene.id or not _owns(existing.owner, client_id, legacy_id)
                          or existing.type != OBJECT_TYPES[prefix]):
             raise OpError("el identificador de objeto ya está en uso")
+        if prefix == "token" and existing and json.loads(existing.data_json).get("health") is not None:
+            raise OpError("el identificador de ese token ya está en uso")
         if action == "add":
+            if prefix == "token":
+                data = payload.get("data", {})
+                if not isinstance(data, dict):
+                    raise OpError("los datos del token deben ser un objeto")
+                if "health" in data:
+                    if role != "dm":
+                        raise OpError("Solo el DM puede asignar una barra de vida.")
+                    _validate_health(data["health"])
             return
 
     obj_id = payload.get("id")
@@ -147,6 +171,34 @@ def validate(
         raise OpError("objeto inexistente o de otra escena")
     if obj.type != OBJECT_TYPES[prefix]:
         raise OpError("tipo de objeto incorrecto")
+
+    if op_type == "token.health":
+        if role != "dm":
+            raise OpError("Solo el DM puede configurar la barra de vida.")
+        if "health" not in payload:
+            raise OpError("Falta la configuración de la barra de vida.")
+        if payload["health"] is not None:
+            _validate_health(payload["health"])
+        return
+    if op_type == "token.hp":
+        health = json.loads(obj.data_json).get("health")
+        if not health:
+            raise OpError("El token no tiene una barra de vida.")
+        if role != "dm" and not health["visible"]:
+            raise OpError("La barra de vida del token debe estar visible.")
+        if ("current" in payload) == ("delta" in payload):
+            raise OpError("Indicá la vida actual o una cantidad para ajustar.")
+        if "delta" in payload:
+            delta = payload["delta"]
+            if not _valid_hp(delta, -MAX_HP, MAX_HP) or delta == 0:
+                raise OpError("La cantidad para ajustar debe ser un entero distinto de cero.")
+        elif not _valid_hp(payload["current"], 0, health["max"]):
+            raise OpError("La vida debe ser un entero entre 0 y la vida máxima.")
+        return
+    if op_type == "token.update":
+        patch = payload.get("patch", {})
+        if not isinstance(patch, dict) or "health" in patch:
+            raise OpError("La barra de vida se edita desde su configuración.")
 
     if action == "reorder":
         z = payload.get("z_index")
@@ -170,6 +222,8 @@ def apply(
     client_id: str,
     op_type: str,
     payload: dict[str, Any],
+    *,
+    role: Role = "dm",
 ) -> None:
     """Muta el estado en memoria y marca dirty. Asume op ya validada."""
     prefix, action = split_op(op_type)
@@ -184,7 +238,9 @@ def apply(
         data = payload.get("data", {})
         if action == "duplicate":
             src = state.objects[payload["id"]]
-            data = copy.deepcopy(json.loads(src.data_json))
+            data = json.loads(src.data_json)
+            if prefix == "token" and role != "dm":
+                data.pop("health", None)
             data["x"] = payload.get("x", data.get("x", 0))
             data["y"] = payload.get("y", data.get("y", 0))
         new_id = payload.get("newId") if action == "duplicate" else payload.get("id")
@@ -210,6 +266,17 @@ def apply(
     elif action == "update":
         patch = payload.get("patch", {})
         data.update(patch)
+    elif action == "health":
+        if payload["health"] is None:
+            data.pop("health", None)
+        else:
+            data["health"] = payload["health"]
+    elif action == "hp":
+        health = data["health"]
+        if "delta" in payload:
+            health["current"] = max(0, min(health["max"], health["current"] + payload["delta"]))
+        else:
+            health["current"] = payload["current"]
     elif action == "setVariant":
         data["active_variant_id"] = payload["variantId"]
         variant = state.variants.get(payload["variantId"])
@@ -387,19 +454,18 @@ def compute_inverse(
             "type": f"{prefix}.move",
             "payload": {"id": obj.id, "x": data.get("x", 0), "y": data.get("y", 0)},
         }
-    if action == "update":
-        # snapshot completo previo: la inversa pisa con last-writer-wins
+    if action == "health":
         return {
-            "type": f"{prefix}.restore",
-            "payload": {"id": obj.id, "data": data},
+            "type": op_type,
+            "payload": {"id": obj.id, "health": data.get("health")},
         }
-    if action == "setVariant":
-        return {
-            "type": f"{prefix}.restore",
-            "payload": {"id": obj.id, "data": data},
-        }
-    if action == "restore":
-        # inversa de una inversa (para redo): snapshot del estado actual
+    if action == "hp":
+        health = data.get("health")
+        return {"type": op_type, "payload": {"id": obj.id, "current": health["current"]}} if health else None
+    if action in ("update", "setVariant", "restore"):
+        # La vida se deshace por separado para preservar sus cambios y permisos.
+        if prefix == "token":
+            data.pop("health", None)
         return {
             "type": f"{prefix}.restore",
             "payload": {"id": obj.id, "data": data},
@@ -419,11 +485,21 @@ def apply_inverse(
     inverse: dict[str, Any],
     manage_objects: bool = True,
     legacy_id: str | None = None,
+    *,
+    role: Role = "dm",
 ) -> bool:
     """Aplica una inversa. False si se descartó (objeto ausente, per spec)."""
     op_type = inverse["type"]
     payload = inverse["payload"]
     prefix, action = split_op(op_type)
+
+    if action in ("health", "hp"):
+        try:
+            validate(state, role, client_id, scene, op_type, payload)
+        except OpError:
+            return False
+        apply(state, scene, client_id, op_type, payload)
+        return True
 
     if action in ("restore", "move", "remove", "reorder"):
         obj = state.objects.get(payload["id"])
@@ -431,7 +507,12 @@ def apply_inverse(
                 or not _may_edit(scene, obj.type, obj.owner, client_id, manage_objects, legacy_id)):
             return False
         if action == "restore":
-            obj.data_json = json.dumps(payload["data"])
+            data = dict(payload["data"])
+            if prefix == "token":
+                current = json.loads(obj.data_json)
+                if "health" in current:
+                    data["health"] = current["health"]
+            obj.data_json = json.dumps(data)
             touch(obj)
             state.mark_dirty(obj)
         else:
@@ -464,6 +545,8 @@ def apply_batch(
     payload: dict[str, Any],
     can: Callable[[str], bool] | None = None,
     legacy_id: str | None = None,
+    *,
+    wire_ops: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Valida y aplica un batch de sub-ops EN ORDEN. Devuelve la inversa (batch).
 
@@ -495,9 +578,11 @@ def apply_batch(
         for sub in sub_ops:
             validate(state, role, client_id, scene, sub["type"], sub["payload"], can, legacy_id)
             inv = compute_inverse(state, scene, sub["type"], sub["payload"])
-            apply(state, scene, client_id, sub["type"], sub["payload"])
+            apply(state, scene, client_id, sub["type"], sub["payload"], role=role)
             assert inv is not None  # op de objeto ya validada siempre tiene inversa
             done.append(inv)
+            if wire_ops is not None:
+                wire_ops.append(wire_operation(state, sub["type"], sub["payload"]))
     except OpError:
         for inv in reversed(done):
             apply_inverse(state, scene, client_id, inv)
@@ -513,6 +598,8 @@ def apply_batch_inverse(
     sub_inverses: list[dict[str, Any]],
     manage_objects: bool = True,
     legacy_id: str | None = None,
+    *,
+    role: Role = "dm",
 ) -> tuple[dict[str, Any] | None, bool]:
     """Aplica las sub-inversas de un batch en orden (camino de undo/redo).
 
@@ -525,7 +612,7 @@ def apply_batch_inverse(
     re_invs: list[dict[str, Any]] = []
     for inv in sub_inverses:
         re_inv = compute_inverse(state, scene, inv["type"], inv["payload"])
-        if not apply_inverse(state, scene, client_id, inv, manage_objects, legacy_id):
+        if not apply_inverse(state, scene, client_id, inv, manage_objects, legacy_id, role=role):
             for r in reversed(done):
                 apply_inverse(state, scene, client_id, r)
             return None, False
@@ -545,6 +632,8 @@ def undo_step(
     manage_objects: bool = True,
     legacy_id: str | None = None,
     scene_scope: str | None = None,
+    *,
+    role: Role = "dm",
 ) -> dict[str, Any] | None:
     """Un paso de undo/redo: devuelve la inversa aplicada (para broadcast).
 
@@ -567,12 +656,12 @@ def undo_step(
             # La re-inversa de un batch solo se puede computar contra el
             # estado evolucionando: apply_batch_inverse intercala ambas cosas.
             re_inverse, applied = apply_batch_inverse(
-                state, scene, client_id, inverse["payload"]["ops"], manage_objects, legacy_id
+                state, scene, client_id, inverse["payload"]["ops"], manage_objects, legacy_id, role=role
             )
         else:
             re_inverse = compute_inverse(state, scene, inverse["type"], inverse["payload"])
             try:
-                applied = apply_inverse(state, scene, client_id, inverse, manage_objects, legacy_id)
+                applied = apply_inverse(state, scene, client_id, inverse, manage_objects, legacy_id, role=role)
             except OpError:
                 applied = False
         if not applied:
@@ -586,3 +675,21 @@ def undo_step(
                 undo_mgr.push_undo_from_redo(campaign_id, client_id, re_inverse, scene_scope)
         return inverse
     return None
+
+
+def wire_operation(state: AppState, op_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Normaliza ops cuyo resultado se resuelve en el servidor."""
+    if op_type == "token.hp":
+        obj = state.objects[payload["id"]]
+        payload = {"id": obj.id, "current": json.loads(obj.data_json)["health"]["current"]}
+    elif op_type.endswith(".duplicate"):
+        obj = state.objects[payload["newId"]]
+        op_type = op_type.replace(".duplicate", ".add")
+        payload = {"id": obj.id, "z_index": obj.z_index, "data": json.loads(obj.data_json)}
+    elif op_type.endswith(".setVariant"):
+        obj = state.objects[payload["id"]]
+        data = json.loads(obj.data_json)
+        if obj.type == "token":
+            data.pop("health", None)
+        payload = {"id": obj.id, "variantId": payload["variantId"], "data": data}
+    return {"type": op_type, "payload": payload}
